@@ -86,6 +86,11 @@ if ! diff "$tmp/auth.$real" "$tmp/auth.$ours" >"$tmp/diff"; then
     exit 1
 fi
 echo "OK: password transcript, $(wc -l <"$tmp/auth.$real" | tr -d ' ') identical lines"
+# COMMANDS.md must list exactly what the server answers.
+awk '/^```text$/ { on = 1; next } /^```$/ { on = 0 } on' "$here/../COMMANDS.md" | tr ' ' '\n' | sort >"$tmp/listed"
+redis-cli -p $ours command list | sort >"$tmp/served"
+diff "$tmp/listed" "$tmp/served" || { echo "FAIL: COMMANDS.md and COMMAND LIST differ" >&2; exit 1; }
+echo "OK: COMMANDS.md lists the $(wc -l <"$tmp/served" | tr -d ' ') commands served"
 total=$(grep -c '^echo ' "$tmp/in")
 if ! diff "$tmp/out.$real" "$tmp/out.$ours" >"$tmp/diff"; then
     cp "$tmp/in" /tmp/rdboxdb-check.in
