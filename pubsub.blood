@@ -1,0 +1,104 @@
+namespace rdbx
+
+/// A message waiting to be written to one subscriber.
+pub struct Delivery {
+    fd: i32
+    msg: Reply
+}
+
+/// Who listens where; lives in `Db` so that `PUBLISH` also works from Lua.
+pub struct PubSub {
+    channels: Map<Vec<u8>, Map<i32, bool>>
+    patterns: Map<Vec<u8>, Map<i32, bool>>
+    out: Vec<Delivery>
+}
+
+pub fn PubSub.new() -> PubSub { PubSub { channels: Map.new(), patterns: Map.new(), out: [] } }
+
+fn add_fd(mut subs: Map<i32, bool>, fd: i32) { let _ = subs.put(fd, true) }
+
+fn drop_fd(mut subs: Map<i32, bool>, fd: i32) -> bool {
+    let _ = subs.remove(fd)
+    subs.len() == 0
+}
+
+fn listen(mut table: Map<Vec<u8>, Map<i32, bool>>, name: Vec<u8>, fd: i32) {
+    let i = table.ensure(name.clone(), Map.new())
+    let all = table.values_view_mut()
+    add_fd(mut all[i], fd)
+}
+
+fn unlisten(mut table: Map<Vec<u8>, Map<i32, bool>>, name: Vec<u8>, fd: i32) {
+    if table.index_of_opt(name) is .Some(i) {
+        let all = table.values_view_mut()
+        if drop_fd(mut all[i], fd) { let _ = table.remove(name) }
+    }
+}
+
+pub fn PubSub.join(mut p: PubSub, name: Vec<u8>, fd: i32, pattern: bool) {
+    if pattern { listen(mut p.patterns, name, fd) } else { listen(mut p.channels, name, fd) }
+}
+
+pub fn PubSub.leave(mut p: PubSub, name: Vec<u8>, fd: i32, pattern: bool) {
+    if pattern { unlisten(mut p.patterns, name, fd) } else { unlisten(mut p.channels, name, fd) }
+}
+
+fn message(kind: str, pattern: Option<Vec<u8>>, channel: Vec<u8>, body: Vec<u8>) -> Reply {
+    let out: Vec<Reply> = []
+    out.push(.Bulk(bytes(kind)))
+    if pattern is .Some(p) { out.push(.Bulk(p.clone())) }
+    out.push(.Bulk(channel.clone()))
+    out.push(.Bulk(body.clone()))
+    .Push(out)
+}
+
+/// Queues `body` for every subscriber and returns how many receive it.
+fn publish(mut p: PubSub, channel: Vec<u8>, body: Vec<u8>) -> i64 {
+    let n: i64 = 0
+    if p.channels.get_view(channel) is .Some(subs) {
+        for fd in subs.keys_view() {
+            p.out.push(Delivery { fd, msg: message("message", .None, channel, body) })
+            n += 1
+        }
+    }
+    let names = p.patterns.keys_view()
+    let lists = p.patterns.values_view()
+    for i in 0..names.len() {
+        if !glob(names[i], channel) { continue }
+        for fd in lists[i].keys_view() {
+            p.out.push(Delivery { fd, msg: message("pmessage", Option<Vec<u8>>.Some(names[i].clone()), channel, body) })
+            n += 1
+        }
+    }
+    n
+}
+
+/// `PUBLISH` and `PUBSUB`; the subscribe family needs the connection and lives in the server.
+pub fn pubsub_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    need(a, 2)?
+    if name == "PUBLISH" {
+        if a.len() != 3 { fail wrong_args("publish") }
+        return .Int(publish(mut db.pubsub, a[1], a[2]))
+    }
+    let sub = upper(a[1])
+    if sub == "CHANNELS" && a.len() <= 3 {
+        let found: Vec<Vec<u8>> = []
+        for c in db.pubsub.channels.keys_view() {
+            if a.len() < 3 || glob(a[2], c) { found.push(c.clone()) }
+        }
+        bulks(found)
+    } else if sub == "NUMSUB" {
+        let out: Vec<Reply> = []
+        for i in 2..a.len() {
+            let n: u64 = 0
+            if db.pubsub.channels.get_view(a[i]) is .Some(s) { n = s.len() }
+            out.push(.Bulk(a[i].clone()))
+            out.push(.Int(n.to_i64()))
+        }
+        .Array(out)
+    } else if sub == "NUMPAT" && a.len() == 2 {
+        .Int(db.pubsub.patterns.len().to_i64())
+    } else {
+        fail missing("PUBSUB $sub")
+    }
+}

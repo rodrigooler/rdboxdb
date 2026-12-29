@@ -4,6 +4,11 @@ const LOOPBACK: u32 = 2130706433
 const LISTENER: u64 = 9223372036854775808
 
 struct Conn {
+    fd: i32
+    /// RESP version: 2 until `HELLO 3`.
+    proto: u8
+    channels: Map<Vec<u8>, bool>
+    patterns: Map<Vec<u8>, bool>
     inbox: std.bytes.Bytes
     outbox: std.bytes.Bytes
     sent: u64
@@ -16,8 +21,8 @@ struct Conn {
     closing: bool
 }
 
-fn Conn.new() -> Conn {
-    Conn { inbox: std.bytes.Bytes.with_capacity(4096), outbox: std.bytes.Bytes.with_capacity(4096), sent: 0, waiting: false, parked: [], deadline: 0, multi: false, queued: [], closing: false }
+fn Conn.new(fd: i32) -> Conn {
+    Conn { fd, proto: 2, channels: Map.new(), patterns: Map.new(), inbox: std.bytes.Bytes.with_capacity(4096), outbox: std.bytes.Bytes.with_capacity(4096), sent: 0, waiting: false, parked: [], deadline: 0, multi: false, queued: [], closing: false }
 }
 
 struct Server {
@@ -33,40 +38,150 @@ fn wall_ms() -> u64 needs { std.sys.Clock } {
     (t.ns / 1_000_000).to_u64()
 }
 
+fn Conn.subscribed(c: Conn) -> u64 { c.channels.len() + c.patterns.len() }
+
+fn subscription(kind: str, name: Option<Vec<u8>>, count: u64) -> Reply {
+    let out: Vec<Reply> = []
+    out.push(.Bulk(bytes(kind)))
+    if name is .Some(n) { out.push(.Bulk(n.clone())) } else { out.push(.Nil) }
+    out.push(.Int(count.to_i64()))
+    .Push(out)
+}
+
+/// `(P)SUBSCRIBE` and `(P)UNSUBSCRIBE`: one confirmation per name.
+fn subscribe(mut c: Conn, mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply {
+    let pattern = name.starts_with("P")
+    let joining = !name.ends_with("UNSUBSCRIBE")
+    if joining && a.len() < 2 { return .Error("ERR wrong number of arguments for '${text(a[0])}' command") }
+    let kind = if joining { if pattern { "psubscribe" } else { "subscribe" } } else if pattern { "punsubscribe" } else { "unsubscribe" }
+    let names: Vec<Vec<u8>> = []
+    for i in 1..a.len() { names.push(a[i].clone()) }
+    if names.len() == 0 { names = if pattern { c.patterns.keys() } else { c.channels.keys() } }
+    let out: Vec<Reply> = []
+    for n in names {
+        if joining {
+            db.pubsub.join(n, c.fd, pattern)
+            if pattern { let _ = c.patterns.put(n.clone(), true) } else { let _ = c.channels.put(n.clone(), true) }
+        } else {
+            db.pubsub.leave(n, c.fd, pattern)
+            if pattern { let _ = c.patterns.remove(n) } else { let _ = c.channels.remove(n) }
+        }
+        out.push(subscription(kind, Option<Vec<u8>>.Some(n.clone()), c.subscribed()))
+    }
+    if names.len() == 0 { out.push(subscription(kind, .None, c.subscribed())) }
+    .Many(out)
+}
+
+/// Arguments of `HELLO [2|3 [AUTH user password] [SETNAME name]]`; there is no password, so any one is right for `default`.
+fn hello(mut c: Conn, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    let proto = c.proto
+    if a.len() > 1 {
+        let want = try { std.num.parse_i64(text(a[1]))? } catch { _ => fail CmdError { msg: "ERR Protocol version is not an integer or out of range" } }
+        if want != 2 && want != 3 { fail CmdError { msg: "NOPROTO unsupported protocol version" } }
+        proto = if want == 2 { 2 } else { 3 }
+    }
+    loop (i: u64 = 2) {
+        if i >= a.len() { break }
+        let opt = upper(a[i])
+        if opt == "AUTH" && i + 2 < a.len() {
+            if text(a[i + 1]) != "default" { fail CmdError { msg: "WRONGPASS invalid username-password pair or user is disabled." } }
+            continue(i + 3)
+        }
+        if opt == "SETNAME" && i + 1 < a.len() {
+            for b in a[i + 1] {
+                if b < 33 || b > 126 { fail CmdError { msg: "ERR Client names cannot contain spaces, newlines or special characters." } }
+            }
+            continue(i + 2)
+        }
+        fail CmdError { msg: "ERR Syntax error in HELLO option '${text(a[i])}'" }
+    }
+    c.proto = proto
+    let out: Vec<Reply> = []
+    out.push(bulk(bytes("server")))
+    out.push(bulk(bytes("redis")))
+    out.push(bulk(bytes("version")))
+    out.push(bulk(bytes("7.4.0")))
+    out.push(bulk(bytes("proto")))
+    out.push(.Int(proto.to_i64()))
+    out.push(bulk(bytes("id")))
+    out.push(.Int(c.fd.to_i64()))
+    out.push(bulk(bytes("mode")))
+    out.push(bulk(bytes("standalone")))
+    out.push(bulk(bytes("role")))
+    out.push(bulk(bytes("master")))
+    out.push(bulk(bytes("modules")))
+    out.push(.Array([]))
+    .Map(out)
+}
+
+/// Writes the messages this command published to its own client, right after its reply.
+fn deliver_own(mut c: Conn, mut db: Db) {
+    if db.pubsub.out.len() == 0 { return }
+    let others: Vec<Delivery> = []
+    for d in db.pubsub.out {
+        if d.fd == c.fd { encode(mut c.outbox, d.msg, c.proto) } else { others.push(d.clone()) }
+    }
+    db.pubsub.out = move others
+}
+
 /// Runs one request for one client, handling transactions and parking.
 fn request(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>, move args: Vec<Vec<u8>>) {
     if args.len() == 0 { return }
     let name = upper(args[0])
-    if name == "QUIT" {
-        encode(mut c.outbox, ok())
+    // A RESP2 subscriber can only talk about subscriptions: its replies and messages share the stream.
+    let listening = c.proto == 2 && c.subscribed() > 0
+    let talk = name == "SUBSCRIBE" || name == "PSUBSCRIBE" || name == "UNSUBSCRIBE" || name == "PUNSUBSCRIBE"
+    if listening && !talk && name != "PING" && name != "QUIT" {
+        let low = std.text.lower(text(args[0]))
+        encode(mut c.outbox, .Error("ERR Can't execute '$low': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context"), c.proto)
+    } else if listening && name == "PING" {
+        let out: Vec<Vec<u8>> = []
+        out.push(bytes("pong"))
+        out.push(if args.len() > 1 { args[1].clone() } else { [] })
+        encode(mut c.outbox, bulks(out), c.proto)
+    } else if name == "QUIT" {
+        encode(mut c.outbox, ok(), c.proto)
         c.closing = true
     } else if name == "MULTI" {
         if c.multi {
-            encode(mut c.outbox, .Error("ERR MULTI calls can not be nested"))
+            encode(mut c.outbox, .Error("ERR MULTI calls can not be nested"), c.proto)
         } else {
             c.multi = true
-            encode(mut c.outbox, ok())
+            encode(mut c.outbox, ok(), c.proto)
         }
     } else if name == "DISCARD" {
-        encode(mut c.outbox, if c.multi { ok() } else { .Error("ERR DISCARD without MULTI") })
+        encode(mut c.outbox, if c.multi { ok() } else { .Error("ERR DISCARD without MULTI") }, c.proto)
         c.multi = false
         c.queued.clear()
     } else if name == "EXEC" {
         if !c.multi {
-            encode(mut c.outbox, .Error("ERR EXEC without MULTI"))
+            encode(mut c.outbox, .Error("ERR EXEC without MULTI"), c.proto)
         } else {
             let out: Vec<Reply> = []
             for q in c.queued {
-                let r = run(mut db, mut scripts, q)
+                let verb = upper(q[0])
+                let r = if verb == "HELLO" {
+                    try { hello(mut c, q)? } catch { CmdError { msg } => .Error(msg) }
+                } else if verb.ends_with("SUBSCRIBE") {
+                    subscribe(mut c, mut db, verb, q)
+                } else {
+                    run(mut db, mut scripts, q)
+                }
                 out.push(if r is .Block(_) { .NilArray } else { move r })
             }
             c.multi = false
             c.queued.clear()
-            encode(mut c.outbox, .Array(out))
+            encode(mut c.outbox, .Array(out), c.proto)
         }
     } else if c.multi {
         c.queued.push(move args)
-        encode(mut c.outbox, .Status("QUEUED"))
+        encode(mut c.outbox, .Status("QUEUED"), c.proto)
+    } else if talk {
+        let r = subscribe(mut c, mut db, name, args)
+        encode(mut c.outbox, r, c.proto)
+    } else if name == "HELLO" {
+        let r = try { hello(mut c, args)? } catch { CmdError { msg } => .Error(msg) }
+        encode(mut c.outbox, r, c.proto)
     } else {
         let r = run(mut db, mut scripts, args)
         if r is .Block(ms) {
@@ -75,9 +190,10 @@ fn request(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>, move args: V
             c.deadline = if ms == 0 { 0 } else { db.now_ms + ms }
             c.parked = move args
         } else {
-            encode(mut c.outbox, r)
+            encode(mut c.outbox, r, c.proto)
         }
     }
+    deliver_own(mut c, mut db)
 }
 
 /// Runs every complete request buffered for `c` until it blocks.
@@ -88,7 +204,7 @@ fn pump(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>) {
             parse_request(c.inbox.view_of())?
         } catch {
             Protocol { msg } => {
-                encode(mut c.outbox, .Error(msg))
+                encode(mut c.outbox, .Error(msg), c.proto)
                 c.closing = true
                 .None
             }
@@ -168,7 +284,10 @@ fn fill(mut c: Conn, fd: i32) -> bool needs { std.sys.Net } {
 
 fn Server.drop(mut s: Server, fd: i32, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
     try { std.sys.Poll.deregister(mut poll, fd)? } catch { std.sys.IoError { .. } => complain("rdboxdb: deregister failed") }
-    let _ = s.conns.remove(fd)
+    if s.conns.remove(fd) is .Some(c) {
+        for n in c.channels.keys_view() { s.db.pubsub.leave(n, fd, false) }
+        for n in c.patterns.keys_view() { s.db.pubsub.leave(n, fd, true) }
+    }
     s.waiting.retain { w => w != fd }
     close_fd(fd)
 }
@@ -186,15 +305,31 @@ fn Server.settle(mut s: Server, fd: i32, mut poll: std.sys.Poller) needs { std.s
     }
 }
 
+/// Writes queued pub/sub messages to their subscribers.
+fn Server.deliver(mut s: Server, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
+    loop {
+        if s.db.pubsub.out.len() == 0 { break }
+        let batch = std.mem.take(mut s.db.pubsub.out)
+        let touched: Map<i32, bool> = Map.new()
+        for d in batch {
+            if s.conns.index_of_opt(d.fd) is .Some(i) {
+                let all = s.conns.values_view_mut()
+                encode(mut all[i].outbox, d.msg, all[i].proto)
+                let _ = touched.put(d.fd, true)
+            }
+        }
+        for fd in touched.keys_view() { s.settle(fd, mut poll) }
+    }
+}
+
 /// Retries one parked command; true when it got its answer.
 fn retry(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>) -> bool {
     let r = run(mut db, mut scripts, c.parked)
     if r is .Block(_) {
         if c.deadline == 0 || c.deadline > db.now_ms { return false }
-        let name = upper(c.parked[0])
-        encode(mut c.outbox, if name == "BRPOPLPUSH" || name == "BLMOVE" { .Nil } else { .NilArray })
+        encode(mut c.outbox, .NilArray, c.proto)
     } else {
-        encode(mut c.outbox, r)
+        encode(mut c.outbox, r, c.proto)
     }
     c.waiting = false
     c.parked = []
@@ -240,7 +375,7 @@ fn accept_all(mut s: Server, listener: std.os.Fd, mut poll: std.sys.Poller) need
         }
         if got < 0 { break }
         let fd = got.to_i32()
-        s.conns.insert(fd, Conn.new())
+        s.conns.insert(fd, Conn.new(fd))
         watch(mut poll, fd, std.sys.Interest.of(.Readable))
     }
 }
@@ -273,12 +408,15 @@ pub fn serve(port: u16) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails
                 let alive = !(e.readable || e.hangup || e.error) || fill(mut all[i], fd)
                 pump(mut all[i], mut s.db, mut s.scripts)
                 if alive { s.settle(fd, mut poll) } else { s.drop(fd, mut poll) }
+                s.deliver(mut poll)
                 s.wake(false, mut poll)
+                s.deliver(mut poll)
             }
         }
         let now_after = wall_ms()
         s.db.now_ms = now_after
         s.wake(if s.next_deadline() is .Some(at) { at <= now_after } else { false }, mut poll)
+        s.deliver(mut poll)
         continue(turn + 1)
     }
 }

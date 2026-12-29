@@ -57,11 +57,25 @@ fn from_reply(mut vm: Vm, r: rdbx.Reply) -> V {
         .Int(n) => .Num(n.to_f64()),
         .Bulk(b) => .Str(b.clone()),
         .Nil | .NilArray | .Block(_) => .Bool(false),
-        .Array(items) => {
+        .Array(items) | .Map(items) | .Set(items) | .Pairs(items) | .Push(items) | .Many(items) => {
             let values: Vec<V> = []
             for it in items { values.push(from_reply(mut vm, it)) }
             .Table(vm.list(move values))
         }
+        .Keyed(items) => {
+            let values: Vec<V> = []
+            loop (i: u64 = 0) {
+                if i + 1 >= items.len() { break }
+                let pair: Vec<V> = []
+                pair.push(from_reply(mut vm, items[i]))
+                pair.push(from_reply(mut vm, items[i + 1]))
+                values.push(.Table(vm.list(move pair)))
+                continue(i + 2)
+            }
+            .Table(vm.list(move values))
+        }
+        .Double(x) => .Str(rdbx.bytes(rdbx.number(x))),
+        .Verbatim(s) => str_value(s),
     }
 }
 

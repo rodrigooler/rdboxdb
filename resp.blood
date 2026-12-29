@@ -66,23 +66,60 @@ fn line(mut out: std.bytes.Bytes, lead: u8, body: str) {
     out.push_str("\r\n")
 }
 
-pub fn encode(mut out: std.bytes.Bytes, r: Reply) {
+fn sized(mut out: std.bytes.Bytes, lead: u8, n: u64) { line(mut out, lead, "$n") }
+
+fn bulk_string(mut out: std.bytes.Bytes, lead: u8, b: [u8]) {
+    sized(mut out, lead, b.len())
+    out.push_bytes(b)
+    out.push_str("\r\n")
+}
+
+fn all(mut out: std.bytes.Bytes, items: Vec<Reply>, proto: u8) {
+    for it in items { encode(mut out, it, proto) }
+}
+
+fn list(mut out: std.bytes.Bytes, lead: u8, items: Vec<Reply>, proto: u8) {
+    sized(mut out, lead, items.len())
+    all(mut out, items, proto)
+}
+
+/// `items` two by two, as nested arrays.
+fn pairs(mut out: std.bytes.Bytes, items: Vec<Reply>, proto: u8) {
+    sized(mut out, '*', items.len() / 2)
+    for i in 0..items.len() {
+        if i % 2 == 0 { sized(mut out, '*', 2) }
+        encode(mut out, items[i], proto)
+    }
+}
+
+/// `proto` is the connection's RESP version, 2 or 3.
+pub fn encode(mut out: std.bytes.Bytes, r: Reply, proto: u8) {
+    let three = proto == 3
     match r {
         .Status(s) => line(mut out, '+', s),
         .Error(s) => line(mut out, '-', s.replace("\r", " ").replace("\n", " ")),
         .Int(n) => line(mut out, ':', "$n"),
-        .Bulk(b) => {
-            let n = b.len()
-            line(mut out, '$', "$n")
-            out.push_bytes(b)
-            out.push_str("\r\n")
-        }
-        .Nil => out.push_str("$$-1\r\n"),
-        .NilArray | .Block(_) => out.push_str("*-1\r\n"),
-        .Array(items) => {
-            let n = items.len()
-            line(mut out, '*', "$n")
-            for it in items { encode(mut out, it) }
-        }
+        .Bulk(b) => bulk_string(mut out, '$', b),
+        .Nil => out.push_str(if three { "_\r\n" } else { "$$-1\r\n" }),
+        .NilArray | .Block(_) => out.push_str(if three { "_\r\n" } else { "*-1\r\n" }),
+        .Array(items) => list(mut out, '*', items, proto),
+        .Map(items) => if three {
+            sized(mut out, '%', items.len() / 2)
+            all(mut out, items, proto)
+        } else {
+            list(mut out, '*', items, proto)
+        },
+        .Set(items) => list(mut out, if three { '~' } else { '*' }, items, proto),
+        .Double(x) => if three { line(mut out, ',', number(x)) } else { bulk_string(mut out, '$', bytes(number(x))) },
+        .Pairs(items) => if three { pairs(mut out, items, proto) } else { list(mut out, '*', items, proto) },
+        .Keyed(items) => if three {
+            sized(mut out, '%', items.len() / 2)
+            all(mut out, items, proto)
+        } else {
+            pairs(mut out, items, proto)
+        },
+        .Verbatim(s) => if three { bulk_string(mut out, '=', bytes("txt:$s")) } else { bulk_string(mut out, '$', bytes(s)) },
+        .Push(items) => list(mut out, if three { '>' } else { '*' }, items, proto),
+        .Many(items) => all(mut out, items, proto),
     }
 }

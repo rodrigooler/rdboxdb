@@ -98,10 +98,14 @@ pub fn hash_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             }
             .Array(out)
         }
-        "HGETALL" => .Array(hash_fields(mut db, key, true, true)?),
+        "HGETALL" => .Map(hash_fields(mut db, key, true, true)?),
         "HKEYS" => .Array(hash_fields(mut db, key, true, false)?),
         "HVALS" => .Array(hash_fields(mut db, key, false, true)?),
-        "HLEN" => .Int(hash_fields(mut db, key, true, false)?.len().to_i64()),
+        "HLEN" => {
+            let n: u64 = 0
+            if db.expect(key, T_HASH)? && db.hashes.get_view(key) is .Some(h) { n = h.len() }
+            .Int(n.to_i64())
+        }
         "HSCAN" => {
             need(a, 3)?
             if a.len() > 3 && !(a.len() == 5 && upper(a[3]) == "COUNT") { fail missing("HSCAN with MATCH") }
@@ -117,7 +121,9 @@ pub fn hash_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
                 let i = db.open(key, T_HASH)?
                 let all = db.hashes.values_view_mut()
                 for f in 2..a.len() {
-                    if all[i].shift_remove(a[f]).is_some() { n += 1 }
+                    // Redis keeps field order only while the hash is small.
+                    let gone = if all[i].len() <= 128 { all[i].shift_remove(a[f]) } else { all[i].remove(a[f]) }
+                    if gone.is_some() { n += 1 }
                 }
                 db.drop_if_empty(key)
             }
@@ -146,40 +152,27 @@ pub fn hash_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
 
 // ---- lists ----
 
-fn list_insert(mut l: Vec<Vec<u8>>, value: Vec<u8>, left: bool) {
-    l.push(value.clone())
-    if left {
-        loop (i: u64 = l.len() - 1) {
-            if i == 0 { break }
-            std.slice.swap(mut l, i, i - 1)
-            continue(i - 1)
+fn list_len(mut db: Db, key: Vec<u8>) -> u64 fails { CmdError } {
+    if !db.expect(key, T_LIST)? { return 0 }
+    if db.lists.get_view(key) is .Some(l) { l.len() } else { 0 }
+}
+
+/// The elements at `[start, stop]` by Redis index rules.
+fn list_range(mut db: Db, key: Vec<u8>, start: i64, stop: i64) -> Vec<Vec<u8>> fails { CmdError } {
+    let out: Vec<Vec<u8>> = []
+    if db.expect(key, T_LIST)? && db.lists.get_view(key) is .Some(l) {
+        let bounds = slice_bounds(start, stop, l.len())
+        for i in bounds.0..bounds.1 {
+            if l.get(i) is .Some(v) { out.push(v.to_owned()) }
         }
     }
-}
-
-/// Keeps `[from, to)` of the list.
-fn list_keep(mut l: Vec<Vec<u8>>, from: u64, to: u64) {
-    let out: Vec<Vec<u8>> = []
-    for i in from..to { out.push(l[i].clone()) }
-    l = move out
-}
-
-fn list_take(mut l: Vec<Vec<u8>>, left: bool) -> Vec<u8> {
-    let n = l.len()
-    let item = if left { l[0].clone() } else { l[n - 1].clone() }
-    if left { list_keep(mut l, 1, n) } else { let _ = try { l.pop()? } catch { NotFound { .. } => [] } }
-    item
-}
-
-fn list_copy(mut db: Db, key: Vec<u8>) -> Vec<Vec<u8>> fails { CmdError } {
-    if !db.expect(key, T_LIST)? { return [] }
-    db.lists.get_cloned(key) ?? []
+    out
 }
 
 fn list_push(mut db: Db, key: Vec<u8>, value: Vec<u8>, left: bool) -> u64 fails { CmdError } {
     let i = db.open(key, T_LIST)?
     let all = db.lists.values_view_mut()
-    list_insert(mut all[i], value, left)
+    if left { all[i].push_front(value.clone()) } else { all[i].push_back(value.clone()) }
     all[i].len()
 }
 
@@ -187,9 +180,9 @@ pub fn list_pop(mut db: Db, key: Vec<u8>, left: bool) -> Option<Vec<u8>> fails {
     if !db.expect(key, T_LIST)? { return .None }
     let i = db.open(key, T_LIST)?
     let all = db.lists.values_view_mut()
-    let item = list_take(mut all[i], left)
+    let item = if left { all[i].pop_front() } else { all[i].pop_back() }
     db.drop_if_empty(key)
-    .Some(move item)
+    item
 }
 
 fn move_item(mut db: Db, from: Vec<u8>, to: Vec<u8>, from_left: bool, to_left: bool) -> Option<Vec<u8>> fails { CmdError } {
@@ -211,7 +204,15 @@ fn timeout_ms(b: [u8]) -> u64 fails { CmdError } {
     if ms == 0 && secs > 0.0 { 1 } else { ms }
 }
 
-fn list_set(mut l: Vec<Vec<u8>>, at: u64, value: Vec<u8>) { l[at] = value.clone() }
+/// Replaces the whole list with `items`.
+fn list_fill(mut db: Db, key: Vec<u8>, items: Vec<Vec<u8>>) fails { CmdError } {
+    let i = db.open(key, T_LIST)?
+    let next: std.VecDeque<Vec<u8>> = std.VecDeque.new()
+    for v in items { next.push_back(v.clone()) }
+    let all = db.lists.values_view_mut()
+    all[i] = move next
+    db.drop_if_empty(key)
+}
 
 pub fn list_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     need(a, 2)?
@@ -239,33 +240,28 @@ pub fn list_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
                 .Array(out)
             }
         }
-        "LLEN" => .Int(list_copy(mut db, key)?.len().to_i64()),
+        "LLEN" => .Int(list_len(mut db, key)?.to_i64()),
         "LRANGE" => {
             need(a, 4)?
-            let l = list_copy(mut db, key)?
-            let bounds = slice_bounds(int(a[2])?, int(a[3])?, l.len())
-            let out: Vec<Reply> = []
-            for i in bounds.0..bounds.1 { out.push(.Bulk(l[i].clone())) }
-            .Array(out)
+            bulks(list_range(mut db, key, int(a[2])?, int(a[3])?)?)
         }
         "LINDEX" => {
             need(a, 3)?
-            let l = list_copy(mut db, key)?
-            let n = l.len().to_i64()
             let at = int(a[2])?
-            let real = if at < 0 { n + at } else { at }
-            if real < 0 || real >= n { .Nil } else { .Bulk(l[real.to_u64()].clone()) }
+            let got = list_range(mut db, key, at, at)?
+            // A negative index past the head clamps to 0 in a range, but is absent here.
+            if got.len() == 0 || at + list_len(mut db, key)?.to_i64() < 0 { .Nil } else { .Bulk(got[0].clone()) }
         }
         "LSET" => {
             need(a, 4)?
             if !db.expect(key, T_LIST)? { fail CmdError { msg: "ERR no such key" } }
-            let i = db.open(key, T_LIST)?
-            let all = db.lists.values_view_mut()
-            let n = all[i].len().to_i64()
+            let n = list_len(mut db, key)?.to_i64()
             let at = int(a[2])?
             let real = if at < 0 { n + at } else { at }
             if real < 0 || real >= n { fail CmdError { msg: "ERR index out of range" } }
-            list_set(mut all[i], real.to_u64(), a[3])
+            let l = list_range(mut db, key, 0, 0 - 1)?
+            l[real.to_u64()] = a[3].clone()
+            list_fill(mut db, key, l)?
             ok()
         }
         "LTRIM" => {
@@ -275,8 +271,10 @@ pub fn list_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             if db.expect(key, T_LIST)? {
                 let i = db.open(key, T_LIST)?
                 let all = db.lists.values_view_mut()
-                let bounds = slice_bounds(start, stop, all[i].len())
-                list_keep(mut all[i], bounds.0, bounds.1)
+                let n = all[i].len()
+                let bounds = slice_bounds(start, stop, n)
+                for _ in bounds.1..n { let _ = all[i].pop_back() }
+                for _ in 0..bounds.0 { let _ = all[i].pop_front() }
                 db.drop_if_empty(key)
             }
             ok()
@@ -284,7 +282,7 @@ pub fn list_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
         "LREM" => {
             need(a, 4)?
             let count = int(a[2])?
-            let l = list_copy(mut db, key)?
+            let l = list_range(mut db, key, 0, 0 - 1)?
             let limit = if count == 0 { l.len() } else if count < 0 { (0 - count).to_u64() } else { count.to_u64() }
             let drop: Vec<bool> = Vec.filled(l.len(), false)
             let removed: u64 = 0
@@ -298,18 +296,16 @@ pub fn list_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             if removed > 0 {
                 let kept: Vec<Vec<u8>> = []
                 for k in 0..l.len() { if !drop[k] { kept.push(l[k].clone()) } }
-                let i = db.open(key, T_LIST)?
-                let all = db.lists.values_view_mut()
-                all[i] = move kept
-                db.drop_if_empty(key)
+                list_fill(mut db, key, kept)?
             }
             .Int(removed.to_i64())
         }
         "LPOS" => {
             need(a, 3)?
             if a.len() > 3 { fail missing("LPOS with options") }
-            let l = list_copy(mut db, key)?
-            for k in 0..l.len() { if l[k] == a[2] { return .Int(k.to_i64()) } }
+            if db.expect(key, T_LIST)? && db.lists.get_view(key) is .Some(l) {
+                for k in 0..l.len() { if l.get(k) is .Some(v) && v == a[2] { return .Int(k.to_i64()) } }
+            }
             .Nil
         }
         "RPOPLPUSH" => {
@@ -372,7 +368,7 @@ fn set_drop(mut db: Db, key: Vec<u8>, members: Vec<Vec<u8>>) -> i64 fails { CmdE
     if db.expect(key, T_SET)? {
         let i = db.open(key, T_SET)?
         let all = db.sets.values_view_mut()
-        for m in members { if all[i].shift_remove(m).is_some() { n += 1 } }
+        for m in members { if all[i].remove(m).is_some() { n += 1 } }
         db.drop_if_empty(key)
     }
     n
@@ -396,8 +392,12 @@ pub fn set_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdE
             for k in 2..a.len() { members.push(a[k].clone()) }
             .Int(set_drop(mut db, key, members)?)
         }
-        "SMEMBERS" => bulks(set_members(mut db, key)?),
-        "SCARD" => .Int(set_members(mut db, key)?.len().to_i64()),
+        "SMEMBERS" => .Set(bulk_list(set_members(mut db, key)?)),
+        "SCARD" => {
+            let n: u64 = 0
+            if db.expect(key, T_SET)? && db.sets.get_view(key) is .Some(m) { n = m.len() }
+            .Int(n.to_i64())
+        }
         "SISMEMBER" => {
             need(a, 3)?
             .Int(set_has(mut db, key, a[2])?)
@@ -411,11 +411,14 @@ pub fn set_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdE
         "SPOP" => {
             let many = a.len() > 2
             let want: i64 = if many { count_arg(a, 2)? } else { 1 }
-            let members = set_members(mut db, key)?
             let taken: Vec<Vec<u8>> = []
-            for m in members { if taken.len().to_i64() < want { taken.push(m.clone()) } }
+            if db.expect(key, T_SET)? && db.sets.get_view(key) is .Some(members) {
+                let names = members.keys_view()
+                let n = std.num.min(names.len(), want.to_u64())
+                for k in 0..n { taken.push(names[k].clone()) }
+            }
             let _ = set_drop(mut db, key, taken)?
-            if many { bulks(taken) } else if taken.len() == 0 { .Nil } else { .Bulk(taken[0].clone()) }
+            if many { .Set(bulk_list(taken)) } else if taken.len() == 0 { .Nil } else { .Bulk(taken[0].clone()) }
         }
         "SSCAN" => {
             need(a, 3)?

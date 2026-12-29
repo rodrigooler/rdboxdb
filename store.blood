@@ -9,6 +9,18 @@ pub enum Reply {
     Nil
     NilArray
     Array(Vec<Reply>)
+    // RESP3 shapes; RESP2 and Lua see each as the flat (or nested) array Redis sends.
+    Map(Vec<Reply>)
+    Set(Vec<Reply>)
+    Double(f64)
+    /// Flat member, score, ...; RESP3 nests them two by two.
+    Pairs(Vec<Reply>)
+    /// Flat key, value, ...; RESP2 nests them two by two (`XREAD`).
+    Keyed(Vec<Reply>)
+    Verbatim(str)
+    Push(Vec<Reply>)
+    /// Several replies to one command (the subscribe family).
+    Many(Vec<Reply>)
     /// The command would block: milliseconds to wait, 0 is forever.
     Block(u64)
 }
@@ -29,12 +41,6 @@ pub struct ZItem {
     member: Vec<u8>
 }
 
-/// `order` is kept sorted by score, then member bytes.
-pub struct ZSet {
-    scores: Map<Vec<u8>, f64>
-    order: Vec<ZItem>
-}
-
 pub struct StreamEntry {
     ms: u64
     seq: u64
@@ -42,17 +48,17 @@ pub struct StreamEntry {
 }
 
 pub struct Stream {
-    entries: Vec<StreamEntry>
+    entries: std.VecDeque<StreamEntry>
     last_ms: u64
     last_seq: u64
 }
 
 /// One map per value type, because a `match` binding cannot be changed in place; `kinds` says which one owns a key.
-// shortcut: unseeded maps and O(n) list/zset edits, fine for a local test server; switch to trees if tests get large.
+// shortcut: unseeded maps, fine for a local test server that only trusted clients reach.
 pub struct Db {
     kinds: Map<Vec<u8>, u8>
     strs: Map<Vec<u8>, Vec<u8>>
-    lists: Map<Vec<u8>, Vec<Vec<u8>>>
+    lists: Map<Vec<u8>, std.VecDeque<Vec<u8>>>
     hashes: Map<Vec<u8>, Map<Vec<u8>, Vec<u8>>>
     sets: Map<Vec<u8>, Map<Vec<u8>, bool>>
     zsets: Map<Vec<u8>, ZSet>
@@ -62,10 +68,11 @@ pub struct Db {
     now_ms: u64
     /// Set by any write, so blocked clients are retried.
     dirty: bool
+    pubsub: PubSub
 }
 
 pub fn Db.new() -> Db {
-    Db { kinds: Map.new(), strs: Map.new(), lists: Map.new(), hashes: Map.new(), sets: Map.new(), zsets: Map.new(), streams: Map.new(), expires: Map.new(), now_ms: 0, dirty: false }
+    Db { kinds: Map.new(), strs: Map.new(), lists: Map.new(), hashes: Map.new(), sets: Map.new(), zsets: Map.new(), streams: Map.new(), expires: Map.new(), now_ms: 0, dirty: false, pubsub: PubSub.new() }
 }
 
 pub fn Db.remove_key(mut db: Db, key: Vec<u8>) -> bool {
@@ -107,11 +114,11 @@ pub fn Db.expect(mut db: Db, key: Vec<u8>, want: u8) -> bool fails { CmdError } 
 pub fn Db.open(mut db: Db, key: Vec<u8>, want: u8) -> u64 fails { CmdError } {
     if !db.expect(key, want)? {
         db.kinds.insert(key.clone(), want)
-        if want == T_LIST { db.lists.insert(key.clone(), []) }
+        if want == T_LIST { db.lists.insert(key.clone(), std.VecDeque.new()) }
         if want == T_HASH { db.hashes.insert(key.clone(), Map.new()) }
         if want == T_SET { db.sets.insert(key.clone(), Map.new()) }
-        if want == T_ZSET { db.zsets.insert(key.clone(), ZSet { scores: Map.new(), order: [] }) }
-        if want == T_STREAM { db.streams.insert(key.clone(), Stream { entries: [], last_ms: 0, last_seq: 0 }) }
+        if want == T_ZSET { db.zsets.insert(key.clone(), ZSet.new()) }
+        if want == T_STREAM { db.streams.insert(key.clone(), Stream { entries: std.VecDeque.new(), last_ms: 0, last_seq: 0 }) }
     }
     db.dirty = true
     if want == T_LIST { return db.lists.index_of_opt(key) ?? 0 }
@@ -131,7 +138,7 @@ pub fn Db.drop_if_empty(mut db: Db, key: Vec<u8>) {
     } else if kind == T_SET {
         if db.sets.get_view(key) is .Some(v) { v.len() == 0 } else { false }
     } else if kind == T_ZSET {
-        if db.zsets.get_view(key) is .Some(v) { v.order.len() == 0 } else { false }
+        if db.zsets.get_view(key) is .Some(v) { v.len() == 0 } else { false }
     } else {
         false
     }

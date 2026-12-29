@@ -2,8 +2,6 @@ namespace rdbx
 
 struct Id { ms: u64, seq: u64 }
 
-fn id_after(e: StreamEntry, id: Id) -> bool { e.ms > id.ms || (e.ms == id.ms && e.seq > id.seq) }
-
 fn id_text(ms: u64, seq: u64) -> Vec<u8> { bytes("$ms-$seq") }
 
 fn bad_id() -> CmdError { CmdError { msg: "ERR Invalid stream ID specified as stream command argument" } }
@@ -28,8 +26,23 @@ fn entry_reply(e: StreamEntry) -> Reply {
     .Array(out)
 }
 
-fn stream_entries(mut db: Db, key: Vec<u8>) -> Vec<StreamEntry> fails { CmdError } {
-    if db.expect(key, T_STREAM)? && db.streams.get_view(key) is .Some(s) { s.entries.clone() } else { [] }
+fn stream_len(mut db: Db, key: Vec<u8>) -> u64 fails { CmdError } {
+    if db.expect(key, T_STREAM)? && db.streams.get_view(key) is .Some(s) { s.entries.len() } else { 0 }
+}
+
+/// How many entries come before `id` (or up to and including it when `through`).
+fn before(s: Stream, id: Id, through: bool) -> u64 {
+    loop (lo: u64 = 0, hi: u64 = s.entries.len()) {
+        if lo >= hi { break lo }
+        let mid = (lo + hi) / 2
+        let under = if s.entries.get(mid) is .Some(e) {
+            e.ms < id.ms || (e.ms == id.ms && (e.seq < id.seq || (through && e.seq == id.seq)))
+        } else {
+            false
+        }
+        if under { continue(mid + 1, hi) }
+        continue(lo, mid)
+    }
 }
 
 fn stream_last(mut db: Db, key: Vec<u8>) -> Id fails { CmdError } {
@@ -44,25 +57,25 @@ fn stream_last(mut db: Db, key: Vec<u8>) -> Id fails { CmdError } {
 fn trim_to(mut s: Stream, max: u64) -> u64 {
     if s.entries.len() <= max { return 0 }
     let drop = s.entries.len() - max
-    let kept: Vec<StreamEntry> = []
-    for i in drop..s.entries.len() { kept.push(s.entries[i].clone()) }
-    s.entries = move kept
+    for _ in 0..drop { let _ = s.entries.pop_front() }
     drop
 }
 
 fn append(mut s: Stream, id: Id, move fields: Vec<Vec<u8>>) {
-    s.entries.push(StreamEntry { ms: id.ms, seq: id.seq, fields: move fields })
+    s.entries.push_back(StreamEntry { ms: id.ms, seq: id.seq, fields: move fields })
     s.last_ms = id.ms
     s.last_seq = id.seq
 }
 
 fn remove_ids(mut s: Stream, ids: Vec<Id>) -> u64 {
-    let kept: Vec<StreamEntry> = []
+    let kept: std.VecDeque<StreamEntry> = std.VecDeque.new()
     let removed: u64 = 0
-    for e in s.entries {
-        let hit = false
-        for id in ids { if e.ms == id.ms && e.seq == id.seq { hit = true } }
-        if hit { removed += 1 } else { kept.push(e.clone()) }
+    for k in 0..s.entries.len() {
+        if s.entries.get(k) is .Some(e) {
+            let hit = false
+            for id in ids { if e.ms == id.ms && e.seq == id.seq { hit = true } }
+            if hit { removed += 1 } else { kept.push_back(e.to_owned()) }
+        }
     }
     s.entries = move kept
     removed
@@ -139,12 +152,13 @@ fn x_range(mut db: Db, a: Vec<Vec<u8>>, rev: bool) -> Reply fails { CmdError } {
     let lo = if low.len() == 1 && low[0] == minus { Id { ms: 0, seq: 0 } } else { parse_id(low, 0)? }
     let hi = if high.len() == 1 && high[0] == plus { Id { ms: top, seq: top } } else { parse_id(high, top)? }
     let count = if a.len() == 6 && upper(a[4]) == "COUNT" { int(a[5])?.to_u64() } else { top }
-    let entries = stream_entries(mut db, a[1])?
     let out: Vec<Reply> = []
-    for k in 0..entries.len() {
-        let e = entries[if rev { entries.len() - 1 - k } else { k }].clone()
-        let under = e.ms < lo.ms || (e.ms == lo.ms && e.seq < lo.seq)
-        if !under && !id_after(e, hi) && out.len() < count { out.push(entry_reply(e)) }
+    if db.expect(a[1], T_STREAM)? && db.streams.get_view(a[1]) is .Some(s) {
+        let from = before(s, lo, false)
+        let to = std.num.max(from, before(s, hi, true))
+        for k in 0..std.num.min(to - from, count) {
+            if s.entries.get(if rev { to - 1 - k } else { from + k }) is .Some(e) { out.push(entry_reply(e)) }
+        }
     }
     .Array(out)
 }
@@ -172,19 +186,22 @@ fn x_read(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         let key = a[first + k].clone()
         let spec = a[first + half + k].clone()
         let dollar: u8 = '$'
-        let entries = stream_entries(mut db, key)?
+        let _ = db.expect(key, T_STREAM)?
         if spec.len() == 1 && spec[0] == dollar { continue }
         let since = parse_id(spec, 0)?
         let found: Vec<Reply> = []
-        for e in entries { if id_after(e, since) && found.len() < count { found.push(entry_reply(e)) } }
+        if db.streams.get_view(key) is .Some(s) {
+            let from = before(s, since, true)
+            for n in from..from + std.num.min(s.entries.len() - from, count) {
+                if s.entries.get(n) is .Some(e) { found.push(entry_reply(e)) }
+            }
+        }
         if found.len() > 0 {
-            let one: Vec<Reply> = []
-            one.push(.Bulk(key.clone()))
-            one.push(.Array(move found))
-            out.push(.Array(move one))
+            out.push(.Bulk(key.clone()))
+            out.push(.Array(move found))
         }
     }
-    if out.len() > 0 { return .Array(out) }
+    if out.len() > 0 { return .Keyed(out) }
     if block is .Some(ms) { .Block(ms) } else { .NilArray }
 }
 
@@ -213,7 +230,7 @@ pub fn stream_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { C
     match name {
         "XADD" => x_add(mut db, a)?,
         "XREAD" => x_read(mut db, a)?,
-        "XLEN" => .Int(stream_entries(mut db, key)?.len().to_i64()),
+        "XLEN" => .Int(stream_len(mut db, key)?.to_i64()),
         "XRANGE" => x_range(mut db, a, false)?,
         "XREVRANGE" => x_range(mut db, a, true)?,
         "XTRIM" => {

@@ -49,10 +49,10 @@ normalize() {
         function done(    i) {
             if (field != "") print field | "sort"
             for (i = 1; i <= held; i++) if (job) print buf[i] | "sort"; else print buf[i]
-            if (mode == "keys" || mode == "smembers" || mode == "hgetall" || job) close("sort")
+            if (mode == "keys" || mode == "smembers" || mode == "spop" || mode == "hgetall" || job) close("sort")
             field = ""; held = 0; job = 0
         }
-        /^@@/ { done(); print; fflush(); mode = ($2 ~ /^(keys|smembers|hgetall|eval|evalsha)"?$/) ? $2 : ""; gsub(/"/, "", mode); next }
+        /^@@/ { done(); print; fflush(); mode = ($2 ~ /^(keys|smembers|spop|hgetall|eval|evalsha)"?$/) ? $2 : ""; gsub(/"/, "", mode); next }
         mode == "eval" || mode == "evalsha" { buf[++held] = canon($0); if ($0 == "processedOn") job = 1; next }
         mode == "hgetall" { if (field == "") field = $0; else { print field "\t" canon($0) | "sort"; field = "" }; next }
         mode != "" { print | "sort"; next }
@@ -62,6 +62,17 @@ normalize() {
 for p in $real $ours; do
     redis-cli -p $p <"$tmp/in" 2>&1 | normalize >"$tmp/out.$p"
 done
+for p in $real $ours; do
+    "$here/protocol.sh" $p >"$tmp/protocol.$p" 2>&1
+done
+if ! diff "$tmp/protocol.$real" "$tmp/protocol.$ours" >"$tmp/diff"; then
+    cp "$tmp/protocol.$real" /tmp/rdboxdb-check.protocol.redis
+    cp "$tmp/protocol.$ours" /tmp/rdboxdb-check.protocol.rdboxdb
+    head -60 "$tmp/diff" | cut -c1-300
+    echo "FAIL: protocol replies differ (see /tmp/rdboxdb-check.protocol.*)"
+    exit 1
+fi
+echo "OK: protocol transcript, $(wc -l <"$tmp/protocol.$real" | tr -d ' ') identical lines"
 total=$(grep -c '^echo ' "$tmp/in")
 if ! diff "$tmp/out.$real" "$tmp/out.$ours" >"$tmp/diff"; then
     cp "$tmp/in" /tmp/rdboxdb-check.in

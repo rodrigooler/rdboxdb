@@ -107,4 +107,70 @@ multi
 incr tx
 incr tx
 exec
+# Big enough to exercise the sorted-set tree, the deque and the stream search.
+eval "for i = 1, 600 do local m = 'm' .. ((i * 7919) % 251) redis.call('zadd', KEYS[1], (i * 31) % 17, m) if i % 3 == 0 then redis.call('zrem', KEYS[1], 'm' .. ((i * 13) % 251)) end end return redis.call('zcard', KEYS[1])" 1 big
+zrange big 0 -1 withscores
+zrange big 5 25
+zrange big -30 -10 withscores
+zrange big 3 12 rev withscores
+zrevrange big 0 9
+zrevrange big -5 -1 withscores
+zrangebyscore big 3 9 limit 10 15
+zrangebyscore big (3 (9
+zrangebyscore big 9 3
+zrevrangebyscore big 9 3 limit 4 7 withscores
+zrevrangebyscore big (9 -inf limit 2 -1
+zrange big 2 8 byscore limit 0 5
+zrange big 8 2 byscore rev limit 3 5
+zrangebyscore big 0 100 limit 1000 5
+zcount big (2 5
+zcount big 6 6
+zrank big m10
+zrevrank big m10
+zrank big m10 withscore
+zrank big nobody
+zremrangebyrank big 10 19
+zremrangebyscore big (4 6
+zpopmax big 5
+zpopmin big 3
+zrange big 0 -1 withscores
+eval "for i = 1, 300 do if i % 4 == 0 then redis.call('lpop', KEYS[1]) else redis.call(i % 2 == 0 and 'lpush' or 'rpush', KEYS[1], i) end end return redis.call('llen', KEYS[1])" 1 deq
+lrange deq 0 -1
+lrange deq 100 110
+lindex deq 7
+lindex deq -7
+lindex deq 1000
+lindex deq -1000
+lset deq -3 mid
+lset deq 1000 no
+lrem deq -2 mid
+lpos deq 101
+ltrim deq 5 -6
+ltrim deq -50 -1
+rpop deq 4
+lrange deq 0 -1
+eval "for i = 1, 100 do redis.call('xadd', KEYS[1], 'maxlen', '40', i .. '-1', 'n', i) end return redis.call('xlen', KEYS[1])" 1 bs
+xrange bs 70 72
+xrange bs - + count 3
+xrevrange bs 75 71
+xrevrange bs + - count 2
+xread count 3 streams bs 80
+xdel bs 90-1 91-1
+xrange bs 89 93
+sadd s2 a b c d
+scard s2
+spop s2 10
+exists s2
+hset big-h a 1 b 2
+hlen big-h
+dbsize
+publish nobody hi
+pubsub numpat
+pubsub channels
+pubsub numsub a b
+auth-nope
+hello 9
+hello abc
+hello 3 auth bob pw
+hello 3 nope
 #dump

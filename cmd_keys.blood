@@ -106,10 +106,16 @@ pub fn keys_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             page.push(bulks(out))
             .Array(page)
         }
-        "DBSIZE" => .Int(live_keys(mut db, b"*").len().to_i64()),
+        "DBSIZE" => {
+            let dead: u64 = 0
+            for at in db.expires.values_view() { if at <= db.now_ms { dead += 1 } }
+            .Int((db.kinds.len() - dead).to_i64())
+        }
         "FLUSHALL" | "FLUSHDB" => {
             let now = db.now_ms
+            let subscribers = std.mem.replace(mut db.pubsub, PubSub.new())
             db = Db.new()
+            db.pubsub = move subscribers
             db.now_ms = now
             db.dirty = true
             ok()

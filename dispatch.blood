@@ -14,7 +14,7 @@ fn route(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
             if int(a[1])? != 0 { fail CmdError { msg: "ERR only database 0 is implemented by rdboxdb" } }
             ok()
         }
-        "INFO" => bulk(bytes(INFO_TEXT)),
+        "INFO" => .Verbatim(INFO_TEXT),
         "TIME" => {
             let secs = db.now_ms / 1000
             let micros = (db.now_ms % 1000) * 1000
@@ -35,8 +35,9 @@ fn route(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
             let out: Vec<Vec<u8>> = []
             out.push(bytes("maxmemory-policy"))
             out.push(bytes("noeviction"))
-            bulks(out)
+            .Map(bulk_list(out))
         }
+        "PUBLISH" | "PUBSUB" => pubsub_command(mut db, name, a)?,
         "DEL" | "UNLINK" | "EXISTS" | "TYPE" | "EXPIRE" | "PEXPIRE" | "EXPIREAT" | "PEXPIREAT" | "TTL" | "PTTL" | "PERSIST" | "KEYS" | "SCAN" | "DBSIZE" | "FLUSHALL" | "FLUSHDB" | "RENAME" => keys_command(mut db, name, a)?,
         "GET" | "SET" | "SETEX" | "PSETEX" | "SETNX" | "GETDEL" | "GETSET" | "MGET" | "MSET" | "INCR" | "DECR" | "INCRBY" | "DECRBY" | "INCRBYFLOAT" | "APPEND" | "STRLEN" => string_command(mut db, name, a)?,
         "HSET" | "HMSET" | "HSETNX" | "HGET" | "HEXISTS" | "HSTRLEN" | "HMGET" | "HGETALL" | "HKEYS" | "HVALS" | "HLEN" | "HSCAN" | "HDEL" | "HINCRBY" | "HINCRBYFLOAT" => hash_command(mut db, name, a)?,
