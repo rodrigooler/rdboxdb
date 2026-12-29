@@ -11,7 +11,11 @@ redis-server --port $real --bind 127.0.0.1 --save '' --appendonly no >/dev/null 
 real_pid=$!
 "$bin" serve --port $ours &
 ours_pid=$!
-trap '{ kill $real_pid $ours_pid; wait; rm -rf "$tmp"; } 2>/dev/null' EXIT
+redis-server --port $((real + 1)) --bind 127.0.0.1 --save '' --appendonly no --requirepass pw >/dev/null &
+auth_real_pid=$!
+"$bin" serve --port $((ours + 1)) --requirepass pw &
+auth_ours_pid=$!
+trap '{ kill $auth_real_pid $auth_ours_pid $real_pid $ours_pid; wait; rm -rf "$tmp"; } 2>/dev/null' EXIT
 for p in $real $ours; do
     i=0
     until redis-cli -p $p ping >/dev/null 2>&1; do
@@ -26,7 +30,7 @@ awk -v dump="$(cat "$here/dump.script")" '
     { name = tolower($1); gsub(/"/, "", name) }
     $1 == "#dump" { name = "dump"; $0 = "eval \"" dump "\" 0" }
     { n++; print "echo \"@@" n " " name "\""; print }
-' "$here/commands.txt" "$here/captured.txt" >"$tmp/in"
+' "$here/commands.txt" "$here"/cases/*.txt "$here/captured.txt" >"$tmp/in"
 normalize() {
     # Stream ids carry the clock. Real Redis has no order for KEYS, SMEMBERS, big hashes
     # (HGETALL) or the JSON a Lua script re-encodes, so those are compared sorted.
@@ -73,6 +77,15 @@ if ! diff "$tmp/protocol.$real" "$tmp/protocol.$ours" >"$tmp/diff"; then
     exit 1
 fi
 echo "OK: protocol transcript, $(wc -l <"$tmp/protocol.$real" | tr -d ' ') identical lines"
+sleep 0.3
+"$here/auth.sh" $((real + 1)) >"$tmp/auth.$real" 2>&1
+"$here/auth.sh" $((ours + 1)) >"$tmp/auth.$ours" 2>&1
+if ! diff "$tmp/auth.$real" "$tmp/auth.$ours" >"$tmp/diff"; then
+    head -40 "$tmp/diff" | cut -c1-300
+    echo "FAIL: password replies differ"
+    exit 1
+fi
+echo "OK: password transcript, $(wc -l <"$tmp/auth.$real" | tr -d ' ') identical lines"
 total=$(grep -c '^echo ' "$tmp/in")
 if ! diff "$tmp/out.$real" "$tmp/out.$ours" >"$tmp/diff"; then
     cp "$tmp/in" /tmp/rdboxdb-check.in

@@ -57,3 +57,28 @@ typed smembers s
 typed get nope
 # Inside a script replies keep their RESP2 shapes, whatever the client speaks.
 typed eval "return {redis.call('hgetall', 'h'), redis.call('zscore', 'z', 'a'), redis.call('smembers', 's'), redis.call('get', 'nope'), true, false}" 0
+
+echo "== watch across clients"
+redis-cli -p "$p" flushall
+printf '%s\r\n' 'watch k' 'multi' 'set k mine' 'exec' 'get k' >/dev/null
+{ printf 'watch k\r\n'; sleep 0.4; printf 'multi\r\nset k mine\r\nexec\r\nget k\r\n'; } | wire 2 &
+sleep 0.2
+redis-cli -p "$p" set k theirs
+wait
+echo "== sharded pub/sub"
+{ printf 'ssubscribe sh\r\n'; sleep 0.5; printf 'sunsubscribe\r\n'; } | wire 2 &
+sleep 0.2
+redis-cli -p "$p" spublish sh hi
+redis-cli -p "$p" pubsub shardchannels
+redis-cli -p "$p" pubsub shardnumsub sh
+wait
+echo "== client kill and unblock"
+redis-cli -p "$p" flushall
+{ printf 'client setname victim\r\nblpop q 0\r\nping\r\n'; sleep 0.6; } | wire 2 &
+sleep 0.2
+id=$(redis-cli -p "$p" client list | sed -n 's/^id=\([0-9]*\) .*name=victim .*/\1/p')
+redis-cli -p "$p" client unblock "$id"
+sleep 0.1
+redis-cli -p "$p" client kill id "$id"
+redis-cli -p "$p" client kill id "$id"
+wait

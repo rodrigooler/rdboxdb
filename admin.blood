@@ -1,0 +1,130 @@
+namespace rdbx
+
+fn unsupported(what: str) -> CmdError { CmdError { msg: "ERR $what is not supported by rdboxdb (single in-memory test node)" } }
+
+fn unknown_sub(name: str, sub: Vec<u8>) -> CmdError { CmdError { msg: "ERR unknown subcommand '${text(sub)}'. Try $name HELP." } }
+
+/// The settings `CONFIG GET` reports; every one is true of this server.
+const CONFIG: str = "maxmemory 0 maxmemory-policy noeviction databases 16 appendonly no timeout 0 notify-keyspace-events _ save _ hash-max-listpack-entries 512 hash-max-listpack-value 64 list-max-listpack-size -2 set-max-intset-entries 512 set-max-listpack-entries 128 set-max-listpack-value 64 zset-max-listpack-entries 128 zset-max-listpack-value 64 proto-max-bulk-len 67108864"
+
+fn config_value(db: Db, name: str, value: str) -> Vec<u8> {
+    if name == "requirepass" { return db.password.clone() }
+    bytes(if value == "_" { "" } else { value })
+}
+
+fn config(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    let sub = upper(a[1])
+    if sub == "GET" && a.len() >= 3 {
+        let words = "$CONFIG requirepass _".split(" ")
+        let out: Vec<Vec<u8>> = []
+        loop (i: u64 = 0) {
+            if i >= words.len() { break }
+            let name = words[i].clone()
+            for p in 2..a.len() {
+                if glob(bytes(std.text.lower(text(a[p]))), bytes(name)) {
+                    out.push(bytes(name))
+                    out.push(config_value(db, name, words[i + 1].clone()))
+                    break
+                }
+            }
+            continue(i + 2)
+        }
+        return .Map(bulk_list(out))
+    }
+    if sub == "SET" && a.len() == 4 && std.text.lower(text(a[2])) == "requirepass" {
+        db.password = a[3].clone()
+        return ok()
+    }
+    if sub == "SET" { fail unsupported("CONFIG SET of anything but requirepass") }
+    // No statistics are kept, so there is nothing to reset.
+    if sub == "RESETSTAT" && a.len() == 2 { return ok() }
+    if sub == "REWRITE" { fail unsupported("CONFIG REWRITE") }
+    fail unknown_sub("CONFIG", a[1])
+}
+
+fn info(mut db: Db) -> Reply {
+    let text_ = "$INFO_TEXT# Keyspace\r\n"
+    let current = db.index
+    for n in 0..DATABASES {
+        db.select(n)
+        if db.kinds.len() > 0 { text_.push("db$n:keys=${db.kinds.len()},expires=${db.expires.len()},avg_ttl=0\r\n") }
+    }
+    db.select(current)
+    .Verbatim(text_)
+}
+
+pub fn server_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    match name {
+        "PING" => if a.len() > 2 { fail wrong_args("ping") } else if a.len() > 1 { .Bulk(a[1].clone()) } else { .Status("PONG") },
+        "ECHO" => .Bulk(a[1].clone()),
+        "SELECT" => {
+            let n = int(a[1])?
+            if n < 0 || n >= DATABASES.to_i64() { fail CmdError { msg: "ERR DB index is out of range" } }
+            db.select(n.to_u64())
+            ok()
+        }
+        "INFO" => info(mut db),
+        "TIME" => {
+            let secs = db.now_ms / 1000
+            let micros = (db.now_ms % 1000) * 1000
+            let out: Vec<Vec<u8>> = []
+            out.push(bytes("$secs"))
+            out.push(bytes("$micros"))
+            bulks(out)
+        }
+        "CONFIG" => config(mut db, a)?,
+        "COMMAND" => {
+            let sub = if a.len() > 1 { upper(a[1]) } else { "" }
+            if sub == "COUNT" {
+                .Int(db.arity.len().to_i64())
+            } else if sub == "LIST" && a.len() == 2 {
+                let out: Vec<Vec<u8>> = []
+                for c in db.arity.keys_view() { out.push(bytes(c)) }
+                bulks(out)
+            } else if sub == "INFO" || sub == "DOCS" || sub == "GETKEYS" || sub == "GETKEYSANDFLAGS" {
+                fail unsupported("COMMAND $sub")
+            } else if sub == "" {
+                fail unsupported("COMMAND without a subcommand")
+            } else {
+                fail unknown_sub("COMMAND", a[1])
+            }
+        }
+        // There are never replicas.
+        "WAIT" => {
+            if int(a[1])? < 0 || int(a[2])? < 0 { fail not_int() }
+            .Int(0)
+        }
+        "ROLE" => {
+            let out: Vec<Reply> = []
+            out.push(bulk(bytes("master")))
+            out.push(.Int(0))
+            out.push(.Array([]))
+            .Array(out)
+        }
+        "REPLICAOF" | "SLAVEOF" => {
+            if upper(a[1]) != "NO" || upper(a[2]) != "ONE" { fail unsupported("replication") }
+            ok()
+        }
+        "FAILOVER" => fail CmdError { msg: "ERR FAILOVER requires connected replicas." },
+        "CLUSTER" | "READONLY" | "READWRITE" | "ASKING" => fail CmdError { msg: "ERR This instance has cluster support disabled" },
+        "DEBUG" => fail CmdError { msg: "ERR DEBUG command not allowed. If the enable-debug-command option is set to \"local\", you can run it from a local connection, otherwise you need to set this option in the configuration file, and then restart the server." },
+        "SHUTDOWN" => {
+            for i in 1..a.len() { if upper(a[i]) == "SAVE" { fail unsupported("saving to disk") } }
+            db.stop = true
+            .Many([])
+        }
+        "ACL" => {
+            let sub = upper(a[1])
+            if sub == "WHOAMI" && a.len() == 2 {
+                bulk(bytes("default"))
+            } else if sub == "USERS" && a.len() == 2 {
+                let out: Vec<Vec<u8>> = []
+                out.push(bytes("default"))
+                bulks(out)
+            } else {
+                fail unsupported("ACL users and rules (only the default user exists)")
+            }
+        }
+        _ => fail missing(name),
+    }
+}

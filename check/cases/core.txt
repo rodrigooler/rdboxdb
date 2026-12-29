@@ -1,0 +1,99 @@
+flushall
+set k 1
+select 1
+get k
+set k 2
+dbsize
+select 0
+get k
+select 16
+select -1
+select x
+flushdb
+get k
+select 1
+get k
+select 0
+flushall
+# watch
+set w 1
+watch w
+set w 2
+multi
+get w
+exec
+watch w
+multi
+incr w
+exec
+watch w nope
+set nope 1
+multi
+get w
+exec
+watch w
+unwatch
+set w 9
+multi
+get w
+exec
+watch w
+del other
+multi
+get w
+exec
+watch w
+expire w 100
+multi
+ttl w
+exec
+multi
+watch w
+discard
+watch w
+flushall
+multi
+ping
+exec
+# refused while queuing
+multi
+get
+incr a
+exec
+multi
+nosuchcommand x
+exec
+multi
+discard
+exec
+get
+set a
+config get databases
+config get maxmemory-policy
+config get nope
+auth pw
+auth default anything
+auth a b c
+client setname me
+client getname
+client no-evict on
+client nope
+command nope
+wait 0 0
+cluster info
+cluster nodes
+readonly
+readwrite
+asking
+failover
+debug sleep 0
+replicaof no one
+publish nobody x
+spublish nobody x
+pubsub shardchannels
+pubsub shardnumsub a
+reset
+ping a b
+ping x
+echo
+echo hi

@@ -1,43 +1,29 @@
 namespace rdbx
 
-const INFO_TEXT: str = "# Server\r\nredis_version:7.4.0\r\nredis_mode:standalone\r\nserver_name:rdboxdb\r\n# Persistence\r\nloading:0\r\n# Memory\r\nused_memory:0\r\nused_memory_human:0B\r\nmaxmemory:0\r\nmaxmemory_policy:noeviction\r\n# Replication\r\nrole:master\r\n"
+pub const INFO_TEXT: str = "# Server\r\nredis_version:7.4.0\r\nredis_mode:standalone\r\nserver_name:rdboxdb\r\n# Persistence\r\nloading:0\r\n# Memory\r\nused_memory:0\r\nused_memory_human:0B\r\nmaxmemory:0\r\nmaxmemory_policy:noeviction\r\n# Replication\r\nrole:master\r\n"
+
+/// Why a command cannot run at all: unknown, or the wrong number of arguments.
+pub fn refusal(db: Db, name: str, a: Vec<Vec<u8>>) -> Option<str> {
+    let key = std.text.lower(name)
+    if db.arity.lookup(key) is .Some(want) {
+        let n = a.len().to_i64()
+        if (want > 0 && n != want) || (want < 0 && n < 0 - want) { return Option<str>.Some("ERR wrong number of arguments for '$key' command") }
+        return .None
+    }
+    let msg = "ERR unknown command '${text(a[0])}'"
+    if a.len() > 1 { msg.push(", with args beginning with: ") }
+    for i in 1..a.len() {
+        if msg.len() > 160 { break }
+        msg.push("'${text(a[i])}' ")
+    }
+    msg.push(" (not implemented by rdboxdb)")
+    Option<str>.Some(move msg)
+}
 
 fn route(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     match name {
-        "PING" => if a.len() > 1 { .Bulk(a[1].clone()) } else { .Status("PONG") },
-        "ECHO" => {
-            need(a, 2)?
-            .Bulk(a[1].clone())
-        }
-        "SELECT" => {
-            need(a, 2)?
-            if int(a[1])? != 0 { fail CmdError { msg: "ERR only database 0 is implemented by rdboxdb" } }
-            ok()
-        }
-        "INFO" => .Verbatim(INFO_TEXT),
-        "TIME" => {
-            let secs = db.now_ms / 1000
-            let micros = (db.now_ms % 1000) * 1000
-            let out: Vec<Vec<u8>> = []
-            out.push(bytes("$secs"))
-            out.push(bytes("$micros"))
-            bulks(out)
-        }
-        "CLIENT" => {
-            need(a, 2)?
-            let sub = upper(a[1])
-            if sub != "SETNAME" && sub != "SETINFO" { fail missing("CLIENT $sub") }
-            ok()
-        }
-        "CONFIG" => {
-            need(a, 3)?
-            if upper(a[1]) != "GET" || upper(a[2]) != "MAXMEMORY-POLICY" { fail missing("CONFIG other than GET maxmemory-policy") }
-            let out: Vec<Vec<u8>> = []
-            out.push(bytes("maxmemory-policy"))
-            out.push(bytes("noeviction"))
-            .Map(bulk_list(out))
-        }
-        "PUBLISH" | "PUBSUB" => pubsub_command(mut db, name, a)?,
+        "PING" | "ECHO" | "SELECT" | "INFO" | "TIME" | "CONFIG" | "COMMAND" | "WAIT" | "ROLE" | "REPLICAOF" | "SLAVEOF" | "FAILOVER" | "CLUSTER" | "READONLY" | "READWRITE" | "ASKING" | "DEBUG" | "SHUTDOWN" | "ACL" => server_command(mut db, name, a)?,
+        "PUBLISH" | "SPUBLISH" | "PUBSUB" => pubsub_command(mut db, name, a)?,
         "DEL" | "UNLINK" | "EXISTS" | "TYPE" | "EXPIRE" | "PEXPIRE" | "EXPIREAT" | "PEXPIREAT" | "TTL" | "PTTL" | "PERSIST" | "KEYS" | "SCAN" | "DBSIZE" | "FLUSHALL" | "FLUSHDB" | "RENAME" => keys_command(mut db, name, a)?,
         "GET" | "SET" | "SETEX" | "PSETEX" | "SETNX" | "GETDEL" | "GETSET" | "MGET" | "MSET" | "INCR" | "DECR" | "INCRBY" | "DECRBY" | "INCRBYFLOAT" | "APPEND" | "STRLEN" => string_command(mut db, name, a)?,
         "HSET" | "HMSET" | "HSETNX" | "HGET" | "HEXISTS" | "HSTRLEN" | "HMGET" | "HGETALL" | "HKEYS" | "HVALS" | "HLEN" | "HSCAN" | "HDEL" | "HINCRBY" | "HINCRBYFLOAT" => hash_command(mut db, name, a)?,
@@ -53,6 +39,7 @@ fn route(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
 pub fn exec(mut db: Db, a: Vec<Vec<u8>>) -> Reply {
     if a.len() == 0 { return .Error("ERR empty command") }
     let name = upper(a[0])
+    if refusal(db, name, a) is .Some(msg) { return .Error(msg) }
     try { route(mut db, name, a)? } catch { CmdError { msg } => .Error(msg) }
 }
 

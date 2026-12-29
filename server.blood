@@ -3,8 +3,25 @@ namespace rdbx
 const LOOPBACK: u32 = 2130706433
 const LISTENER: u64 = 9223372036854775808
 
+const OUT_HARD: u64 = 33_554_432
+const OUT_SOFT: u64 = 8_388_608
+
 struct Conn {
     fd: i32
+    id: u64
+    name: Vec<u8>
+    /// The database this client has selected.
+    dbi: u64
+    authed: bool
+    /// `"$db:" + key` of every watched key.
+    watched: Vec<Vec<u8>>
+    /// A command was refused while queuing, so `EXEC` aborts.
+    multi_bad: bool
+    /// A command that needs the whole server, waiting for it.
+    ask: Vec<Vec<u8>>
+    shards: Map<Vec<u8>, bool>
+    /// When the unsent output of a subscriber went over the soft limit; 0 is not over.
+    soft_since: u64
     /// RESP version: 2 until `HELLO 3`.
     proto: u8
     channels: Map<Vec<u8>, bool>
@@ -21,8 +38,8 @@ struct Conn {
     closing: bool
 }
 
-fn Conn.new(fd: i32) -> Conn {
-    Conn { fd, proto: 2, channels: Map.new(), patterns: Map.new(), inbox: std.bytes.Bytes.with_capacity(4096), outbox: std.bytes.Bytes.with_capacity(4096), sent: 0, waiting: false, parked: [], deadline: 0, multi: false, queued: [], closing: false }
+fn Conn.new(fd: i32, id: u64) -> Conn {
+    Conn { fd, id, name: [], dbi: 0, authed: false, watched: [], multi_bad: false, ask: [], shards: Map.new(), soft_since: 0, proto: 2, channels: Map.new(), patterns: Map.new(), inbox: std.bytes.Bytes.with_capacity(4096), outbox: std.bytes.Bytes.with_capacity(4096), sent: 0, waiting: false, parked: [], deadline: 0, multi: false, queued: [], closing: false }
 }
 
 struct Server {
@@ -31,6 +48,7 @@ struct Server {
     conns: Map<i32, Conn>
     /// Blocked descriptors, oldest first.
     waiting: Vec<i32>
+    next_id: u64
 }
 
 fn wall_ms() -> u64 needs { std.sys.Clock } {
@@ -38,7 +56,7 @@ fn wall_ms() -> u64 needs { std.sys.Clock } {
     (t.ns / 1_000_000).to_u64()
 }
 
-fn Conn.subscribed(c: Conn) -> u64 { c.channels.len() + c.patterns.len() }
+fn Conn.subscribed(c: Conn) -> u64 { c.channels.len() + c.patterns.len() + c.shards.len() }
 
 fn subscription(kind: str, name: Option<Vec<u8>>, count: u64) -> Reply {
     let out: Vec<Reply> = []
@@ -48,53 +66,149 @@ fn subscription(kind: str, name: Option<Vec<u8>>, count: u64) -> Reply {
     .Push(out)
 }
 
-/// `(P)SUBSCRIBE` and `(P)UNSUBSCRIBE`: one confirmation per name.
+/// `(P|S)SUBSCRIBE` and `(P|S)UNSUBSCRIBE`: one confirmation per name.
 fn subscribe(mut c: Conn, mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply {
-    let pattern = name.starts_with("P")
+    let shard = name.starts_with("S") && name != "SUBSCRIBE"
+    let k: u8 = if name.starts_with("P") { 1 } else if shard { 2 } else { 0 }
     let joining = !name.ends_with("UNSUBSCRIBE")
-    if joining && a.len() < 2 { return .Error("ERR wrong number of arguments for '${text(a[0])}' command") }
-    let kind = if joining { if pattern { "psubscribe" } else { "subscribe" } } else if pattern { "punsubscribe" } else { "unsubscribe" }
+    if joining && a.len() < 2 { return .Error("ERR wrong number of arguments for '${std.text.lower(name)}' command") }
+    let kind = std.text.lower(name)
     let names: Vec<Vec<u8>> = []
     for i in 1..a.len() { names.push(a[i].clone()) }
-    if names.len() == 0 { names = if pattern { c.patterns.keys() } else { c.channels.keys() } }
+    if names.len() == 0 { names = if k == 1 { c.patterns.keys() } else if k == 2 { c.shards.keys() } else { c.channels.keys() } }
     let out: Vec<Reply> = []
     for n in names {
         if joining {
-            db.pubsub.join(n, c.fd, pattern)
-            if pattern { let _ = c.patterns.put(n.clone(), true) } else { let _ = c.channels.put(n.clone(), true) }
+            db.pubsub.join(n, c.fd, k)
+            if k == 1 { let _ = c.patterns.put(n.clone(), true) } else if k == 2 { let _ = c.shards.put(n.clone(), true) } else { let _ = c.channels.put(n.clone(), true) }
         } else {
-            db.pubsub.leave(n, c.fd, pattern)
-            if pattern { let _ = c.patterns.remove(n) } else { let _ = c.channels.remove(n) }
+            db.pubsub.leave(n, c.fd, k)
+            if k == 1 { let _ = c.patterns.remove(n) } else if k == 2 { let _ = c.shards.remove(n) } else { let _ = c.channels.remove(n) }
         }
-        out.push(subscription(kind, Option<Vec<u8>>.Some(n.clone()), c.subscribed()))
+        let count = if k == 2 { c.shards.len() } else { c.channels.len() + c.patterns.len() }
+        out.push(subscription(kind, Option<Vec<u8>>.Some(n.clone()), count))
     }
-    if names.len() == 0 { out.push(subscription(kind, .None, c.subscribed())) }
+    if names.len() == 0 { out.push(subscription(kind, .None, if k == 2 { c.shards.len() } else { c.channels.len() + c.patterns.len() })) }
     .Many(out)
 }
 
-/// Arguments of `HELLO [2|3 [AUTH user password] [SETNAME name]]`; there is no password, so any one is right for `default`.
-fn hello(mut c: Conn, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+fn leave_all(mut c: Conn, mut db: Db) {
+    for n in c.channels.keys_view() { db.pubsub.leave(n, c.fd, 0) }
+    for n in c.patterns.keys_view() { db.pubsub.leave(n, c.fd, 1) }
+    for n in c.shards.keys_view() { db.pubsub.leave(n, c.fd, 2) }
+    c.channels = Map.new()
+    c.patterns = Map.new()
+    c.shards = Map.new()
+}
+
+fn unwatch(mut c: Conn, mut db: Db) {
+    for k in c.watched {
+        if db.watchers.index_of_opt(k) is .Some(i) {
+            let all = db.watchers.values_view_mut()
+            if drop_fd(mut all[i], c.fd) { let _ = db.watchers.remove(k) }
+        }
+    }
+    c.watched.clear()
+    let _ = db.broken.remove(c.fd)
+}
+
+fn watch_keys(mut c: Conn, mut db: Db, a: Vec<Vec<u8>>) {
+    let n = db.index
+    for i in 1..a.len() {
+        // Expire it now, so only a later death breaks the watch.
+        let _ = db.kind(a[i])
+        let full = concat(bytes("$n:"), a[i])
+        let slot = db.watchers.ensure(full.clone(), Map.new())
+        let all = db.watchers.values_view_mut()
+        add_fd(mut all[slot], c.fd)
+        if !c.watched.contains(full) { c.watched.push(full.clone()) }
+    }
+}
+
+/// A watched key that expired since `WATCH` also breaks the transaction.
+fn expire_watched(c: Conn, mut db: Db) {
+    let current = db.index
+    for full in c.watched {
+        let at = loop (i: u64 = 0) {
+            if full[i] == 58 { break i }
+            continue(i + 1)
+        }
+        let n = try { std.num.parse_u64(text(full.view_of()[0..at]))? } catch { _ => 0 }
+        db.select(n)
+        let _ = db.kind(full.view_of()[at + 1..].to_vec())
+    }
+    db.select(current)
+}
+
+fn auth(mut c: Conn, db: Db, a: Vec<Vec<u8>>) -> Reply {
+    if a.len() > 3 { return .Error("ERR syntax error") }
+    let user_ok = a.len() == 2 || text(a[1]) == "default"
+    if db.password.len() == 0 {
+        if a.len() == 2 { return .Error("ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?") }
+    }
+    if !user_ok || (db.password.len() > 0 && a[a.len() - 1] != db.password) {
+        return .Error("WRONGPASS invalid username-password pair or user is disabled.")
+    }
+    c.authed = true
+    ok()
+}
+
+fn client_name_ok(b: Vec<u8>) -> bool {
+    for c in b { if c < 33 || c > 126 { return false } }
+    true
+}
+
+fn client_line(c: Conn) -> str {
+    let name = text(c.name)
+    let cmd = if c.parked.len() > 0 { std.text.lower(text(c.parked[0])) } else { "client" }
+    let multi: i64 = if c.multi { c.queued.len().to_i64() } else { 0 - 1 }
+    "id=${c.id} addr=127.0.0.1:0 laddr=127.0.0.1:0 fd=${c.fd} name=$name db=${c.dbi} sub=${c.channels.len()} psub=${c.patterns.len()} ssub=${c.shards.len()} multi=$multi cmd=$cmd user=default resp=${c.proto}\n"
+}
+
+/// `CLIENT` subcommands that only concern the asking connection; `None` needs the server.
+fn client_own(mut c: Conn, a: Vec<Vec<u8>>) -> Option<Reply> {
+    let sub = upper(a[1])
+    if sub == "ID" && a.len() == 2 { return .Some(.Int(c.id.to_i64())) }
+    if sub == "GETNAME" && a.len() == 2 { return .Some(if c.name.len() == 0 { .Nil } else { .Bulk(c.name.clone()) }) }
+    if sub == "SETNAME" && a.len() == 3 {
+        if !client_name_ok(a[2]) { return .Some(.Error("ERR Client names cannot contain spaces, newlines or special characters.")) }
+        c.name = a[2].clone()
+        return .Some(ok())
+    }
+    if sub == "SETINFO" && a.len() == 4 { return .Some(ok()) }
+    // Nothing is ever evicted and idle time is not tracked, so both hold trivially.
+    if (sub == "NO-EVICT" || sub == "NO-TOUCH") && a.len() == 3 { return .Some(ok()) }
+    if sub == "INFO" && a.len() == 2 { return .Some(.Verbatim(client_line(c))) }
+    if sub == "LIST" || sub == "KILL" || sub == "UNBLOCK" { return .None }
+    .Some(.Error("ERR unknown subcommand '${text(a[1])}'. Try CLIENT HELP."))
+}
+
+/// Arguments of `HELLO [2|3 [AUTH user password] [SETNAME name]]`.
+fn hello(mut c: Conn, db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let proto = c.proto
     if a.len() > 1 {
         let want = try { std.num.parse_i64(text(a[1]))? } catch { _ => fail CmdError { msg: "ERR Protocol version is not an integer or out of range" } }
         if want != 2 && want != 3 { fail CmdError { msg: "NOPROTO unsupported protocol version" } }
         proto = if want == 2 { 2 } else { 3 }
     }
+    let authed = c.authed
     loop (i: u64 = 2) {
         if i >= a.len() { break }
         let opt = upper(a[i])
         if opt == "AUTH" && i + 2 < a.len() {
-            if text(a[i + 1]) != "default" { fail CmdError { msg: "WRONGPASS invalid username-password pair or user is disabled." } }
+            if text(a[i + 1]) != "default" || (db.password.len() > 0 && a[i + 2] != db.password) { fail CmdError { msg: "WRONGPASS invalid username-password pair or user is disabled." } }
+            authed = true
             continue(i + 3)
         }
         if opt == "SETNAME" && i + 1 < a.len() {
-            for b in a[i + 1] {
-                if b < 33 || b > 126 { fail CmdError { msg: "ERR Client names cannot contain spaces, newlines or special characters." } }
-            }
+            if !client_name_ok(a[i + 1]) { fail CmdError { msg: "ERR Client names cannot contain spaces, newlines or special characters." } }
+            c.name = a[i + 1].clone()
             continue(i + 2)
         }
         fail CmdError { msg: "ERR Syntax error in HELLO option '${text(a[i])}'" }
     }
+    if db.password.len() > 0 && !authed { fail CmdError { msg: "NOAUTH HELLO must be called with the client already authenticated, otherwise the HELLO <proto> AUTH <user> <pass> option can be used to authenticate the client and select the RESP protocol version at the same time" } }
+    c.authed = authed
     c.proto = proto
     let out: Vec<Reply> = []
     out.push(bulk(bytes("server")))
@@ -104,7 +218,7 @@ fn hello(mut c: Conn, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     out.push(bulk(bytes("proto")))
     out.push(.Int(proto.to_i64()))
     out.push(bulk(bytes("id")))
-    out.push(.Int(c.fd.to_i64()))
+    out.push(.Int(c.id.to_i64()))
     out.push(bulk(bytes("mode")))
     out.push(bulk(bytes("standalone")))
     out.push(bulk(bytes("role")))
@@ -124,82 +238,135 @@ fn deliver_own(mut c: Conn, mut db: Db) {
     db.pubsub.out = move others
 }
 
+/// One command of a client, outside or inside a transaction.
+fn dispatch(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>, name: str, a: Vec<Vec<u8>>) -> Reply {
+    if name.ends_with("SUBSCRIBE") { return subscribe(mut c, mut db, name, a) }
+    if name == "HELLO" { return try { hello(mut c, db, a)? } catch { CmdError { msg } => .Error(msg) } }
+    if name == "AUTH" { return auth(mut c, db, a) }
+    if name == "UNWATCH" {
+        unwatch(mut c, mut db)
+        return ok()
+    }
+    let r = run(mut db, mut scripts, a)
+    if name == "SELECT" { c.dbi = db.index } else { db.select(c.dbi) }
+    r
+}
+
+fn exec_multi(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>) -> Reply {
+    if c.watched.len() > 0 { expire_watched(c, mut db) }
+    let bad = c.multi_bad
+    let broken = db.broken.contains(c.fd)
+    let queued = std.mem.take(mut c.queued)
+    c.multi = false
+    c.multi_bad = false
+    unwatch(mut c, mut db)
+    if bad { return .Error("EXECABORT Transaction discarded because of previous errors.") }
+    if broken { return .NilArray }
+    let out: Vec<Reply> = []
+    for q in queued {
+        let verb = upper(q[0])
+        let r = if verb == "CLIENT" {
+            client_own(mut c, q) ?? .Error("ERR this CLIENT subcommand is not supported in MULTI by rdboxdb")
+        } else {
+            db.select(c.dbi)
+            dispatch(mut c, mut db, mut scripts, verb, q)
+        }
+        out.push(if r is .Block(_) { .NilArray } else { move r })
+    }
+    .Array(out)
+}
+
 /// Runs one request for one client, handling transactions and parking.
 fn request(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>, move args: Vec<Vec<u8>>) {
     if args.len() == 0 { return }
     let name = upper(args[0])
     // A RESP2 subscriber can only talk about subscriptions: its replies and messages share the stream.
     let listening = c.proto == 2 && c.subscribed() > 0
-    let talk = name == "SUBSCRIBE" || name == "PSUBSCRIBE" || name == "UNSUBSCRIBE" || name == "PUNSUBSCRIBE"
-    if listening && !talk && name != "PING" && name != "QUIT" {
+    let talk = name.ends_with("SUBSCRIBE")
+    db.select(c.dbi)
+    let r: Reply = if db.password.len() > 0 && !c.authed && name != "AUTH" && name != "HELLO" && name != "QUIT" && name != "RESET" {
+        .Error("NOAUTH Authentication required.")
+    } else if listening && !talk && name != "PING" && name != "QUIT" && name != "RESET" {
         let low = std.text.lower(text(args[0]))
-        encode(mut c.outbox, .Error("ERR Can't execute '$low': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context"), c.proto)
+        .Error("ERR Can't execute '$low': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context")
     } else if listening && name == "PING" {
         let out: Vec<Vec<u8>> = []
         out.push(bytes("pong"))
         out.push(if args.len() > 1 { args[1].clone() } else { [] })
-        encode(mut c.outbox, bulks(out), c.proto)
+        bulks(out)
     } else if name == "QUIT" {
-        encode(mut c.outbox, ok(), c.proto)
         c.closing = true
+        ok()
+    } else if name == "RESET" {
+        leave_all(mut c, mut db)
+        unwatch(mut c, mut db)
+        c.queued.clear()
+        c.multi = false
+        c.multi_bad = false
+        c.dbi = 0
+        c.proto = 2
+        c.authed = false
+        c.name = []
+        .Status("RESET")
+    } else if refusal(db, name, args) is .Some(msg) {
+        if c.multi { c.multi_bad = true }
+        .Error(msg)
     } else if name == "MULTI" {
         if c.multi {
-            encode(mut c.outbox, .Error("ERR MULTI calls can not be nested"), c.proto)
+            .Error("ERR MULTI calls can not be nested")
         } else {
             c.multi = true
-            encode(mut c.outbox, ok(), c.proto)
+            ok()
         }
     } else if name == "DISCARD" {
-        encode(mut c.outbox, if c.multi { ok() } else { .Error("ERR DISCARD without MULTI") }, c.proto)
-        c.multi = false
-        c.queued.clear()
-    } else if name == "EXEC" {
-        if !c.multi {
-            encode(mut c.outbox, .Error("ERR EXEC without MULTI"), c.proto)
-        } else {
-            let out: Vec<Reply> = []
-            for q in c.queued {
-                let verb = upper(q[0])
-                let r = if verb == "HELLO" {
-                    try { hello(mut c, q)? } catch { CmdError { msg } => .Error(msg) }
-                } else if verb.ends_with("SUBSCRIBE") {
-                    subscribe(mut c, mut db, verb, q)
-                } else {
-                    run(mut db, mut scripts, q)
-                }
-                out.push(if r is .Block(_) { .NilArray } else { move r })
-            }
+        if c.multi {
             c.multi = false
+            c.multi_bad = false
             c.queued.clear()
-            encode(mut c.outbox, .Array(out), c.proto)
+            unwatch(mut c, mut db)
+            ok()
+        } else {
+            .Error("ERR DISCARD without MULTI")
+        }
+    } else if name == "EXEC" {
+        if c.multi { exec_multi(mut c, mut db, mut scripts) } else { .Error("ERR EXEC without MULTI") }
+    } else if name == "WATCH" {
+        if c.multi {
+            .Error("ERR WATCH inside MULTI is not allowed")
+        } else {
+            watch_keys(mut c, mut db, args)
+            ok()
         }
     } else if c.multi {
         c.queued.push(move args)
-        encode(mut c.outbox, .Status("QUEUED"), c.proto)
-    } else if talk {
-        let r = subscribe(mut c, mut db, name, args)
-        encode(mut c.outbox, r, c.proto)
-    } else if name == "HELLO" {
-        let r = try { hello(mut c, args)? } catch { CmdError { msg } => .Error(msg) }
-        encode(mut c.outbox, r, c.proto)
+        .Status("QUEUED")
+    } else if name == "CLIENT" {
+        if client_own(mut c, args) is .Some(own) {
+            own.clone()
+        } else {
+            c.ask = move args
+            .Many([])
+        }
     } else {
-        let r = run(mut db, mut scripts, args)
-        if r is .Block(ms) {
+        let got = dispatch(mut c, mut db, mut scripts, name, args)
+        if got is .Block(ms) {
             pin_stream_ids(mut db, mut args)
             c.waiting = true
             c.deadline = if ms == 0 { 0 } else { db.now_ms + ms }
             c.parked = move args
+            .Many([])
         } else {
-            encode(mut c.outbox, r, c.proto)
+            move got
         }
     }
+    encode(mut c.outbox, r, c.proto)
     deliver_own(mut c, mut db)
 }
 
 /// Runs every complete request buffered for `c` until it blocks.
 fn pump(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>) {
     loop {
-        if c.waiting || c.closing { break }
+        if c.waiting || c.closing || c.ask.len() > 0 { break }
         let got = try {
             parse_request(c.inbox.view_of())?
         } catch {
@@ -257,6 +424,10 @@ fn flush(mut c: Conn, fd: i32, mut poll: std.sys.Poller) -> bool needs { std.sys
         let _ = std.os.into_raw(move f)
         if step == 0 - 2 { return false }
         if step < 0 {
+            if c.sent > 1_048_576 {
+                c.outbox.consume(c.sent)
+                c.sent = 0
+            }
             watch(mut poll, fd, readable_and_writable())
             return true
         }
@@ -284,12 +455,103 @@ fn fill(mut c: Conn, fd: i32) -> bool needs { std.sys.Net } {
 
 fn Server.drop(mut s: Server, fd: i32, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
     try { std.sys.Poll.deregister(mut poll, fd)? } catch { std.sys.IoError { .. } => complain("rdboxdb: deregister failed") }
-    if s.conns.remove(fd) is .Some(c) {
-        for n in c.channels.keys_view() { s.db.pubsub.leave(n, fd, false) }
-        for n in c.patterns.keys_view() { s.db.pubsub.leave(n, fd, true) }
+    if s.conns.index_of_opt(fd) is .Some(i) {
+        let all = s.conns.values_view_mut()
+        leave_all(mut all[i], mut s.db)
+        unwatch(mut all[i], mut s.db)
+        let _ = s.conns.remove(fd)
     }
     s.waiting.retain { w => w != fd }
     close_fd(fd)
+}
+
+fn info_fields(line: Vec<u8>) -> u64 { try { std.num.parse_u64(text(line))? } catch { _ => 0 } }
+
+/// `CLIENT LIST|KILL|UNBLOCK` for the client on `fd`.
+fn Server.client(mut s: Server, fd: i32, a: Vec<Vec<u8>>, mut poll: std.sys.Poller) -> Reply needs { std.sys.Net, std.sys.Poll } {
+    let sub = upper(a[1])
+    if sub == "LIST" {
+        let out = ""
+        let kind = if a.len() == 4 && upper(a[2]) == "TYPE" { upper(a[3]) } else { "" }
+        if a.len() != 2 && kind != "NORMAL" && kind != "PUBSUB" { return .Error("ERR syntax error") }
+        for c in s.conns.values_view() {
+            if kind == "" || (kind == "PUBSUB") == (c.subscribed() > 0) { out.push(client_line(c)) }
+        }
+        return .Verbatim(out)
+    }
+    if sub == "UNBLOCK" {
+        if a.len() < 3 { return .Error("ERR wrong number of arguments for 'client|unblock' command") }
+        let want = info_fields(a[2])
+        let error = a.len() == 4 && upper(a[3]) == "ERROR"
+        let hit: i32 = 0 - 1
+        for c in s.conns.values_view() { if c.id == want && c.waiting { hit = c.fd } }
+        if s.conns.index_of_opt(hit) is .Some(i) {
+            let all = s.conns.values_view_mut()
+            encode(mut all[i].outbox, if error { .Error("UNBLOCKED client unblocked via CLIENT UNBLOCK") } else { .NilArray }, all[i].proto)
+            all[i].waiting = false
+            all[i].parked = []
+            s.waiting.retain { w => w != hit }
+            s.resume(hit, mut poll)
+            return .Int(1)
+        }
+        return .Int(0)
+    }
+    if a.len() < 4 || a.len() % 2 != 0 { return .Error("ERR syntax error") }
+    let id: u64 = 0
+    let kind = ""
+    let skip_me = true
+    loop (i: u64 = 2) {
+        if i >= a.len() { break }
+        let opt = upper(a[i])
+        if opt == "ID" {
+            id = info_fields(a[i + 1])
+            if id == 0 { return .Error("ERR client-id should be greater than 0") }
+        } else if opt == "TYPE" {
+            kind = upper(a[i + 1])
+            if kind != "NORMAL" && kind != "PUBSUB" { return .Error("ERR CLIENT KILL TYPE other than normal and pubsub is not implemented by rdboxdb") }
+        } else if opt == "SKIPME" {
+            skip_me = upper(a[i + 1]) == "YES"
+        } else {
+            return .Error("ERR CLIENT KILL filter '${text(a[i])}' is not implemented by rdboxdb")
+        }
+        continue(i + 2)
+    }
+    let doomed: Vec<i32> = []
+    for c in s.conns.values_view() {
+        if (id == 0 || c.id == id) && (kind == "" || (kind == "PUBSUB") == (c.subscribed() > 0)) && !(skip_me && c.fd == fd) { doomed.push(c.fd) }
+    }
+    let n = doomed.len().to_i64()
+    for d in doomed {
+        if d == fd {
+            if s.conns.index_of_opt(d) is .Some(i) {
+                let all = s.conns.values_view_mut()
+                all[i].closing = true
+            }
+        } else {
+            s.drop(d, mut poll)
+        }
+    }
+    .Int(n)
+}
+
+/// Continues a client's buffered input, answering the commands that need the server.
+fn Server.resume(mut s: Server, fd: i32, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
+    loop {
+        if s.conns.index_of_opt(fd) is .Some(i) {
+            let all = s.conns.values_view_mut()
+            pump(mut all[i], mut s.db, mut s.scripts)
+            if all[i].ask.len() == 0 { break }
+            let ask = std.mem.take(mut all[i].ask)
+            let r = s.client(fd, ask, mut poll)
+            if s.conns.index_of_opt(fd) is .Some(k) {
+                let now = s.conns.values_view_mut()
+                encode(mut now[k].outbox, r, now[k].proto)
+            }
+        } else {
+            break
+        }
+    }
+    s.settle(fd, mut poll)
 }
 
 /// Flushes one client after it was served, and records whether it is now parked.
@@ -297,7 +559,15 @@ fn Server.settle(mut s: Server, fd: i32, mut poll: std.sys.Poller) needs { std.s
     if s.conns.index_of_opt(fd) is .Some(i) {
         let all = s.conns.values_view_mut()
         let alive = flush(mut all[i], fd, mut poll)
-        if !alive {
+        // A subscriber that does not read is cut off, at the limits Redis uses by default.
+        let slow = false
+        if all[i].subscribed() > 0 {
+            let pending = all[i].outbox.len() - all[i].sent
+            if pending <= OUT_SOFT { all[i].soft_since = 0 }
+            else if all[i].soft_since == 0 { all[i].soft_since = s.db.now_ms }
+            slow = pending > OUT_HARD || (all[i].soft_since != 0 && s.db.now_ms - all[i].soft_since > 60_000)
+        }
+        if !alive || slow {
             s.drop(fd, mut poll)
         } else if all[i].waiting && !s.waiting.contains(fd) {
             s.waiting.push(fd)
@@ -324,6 +594,7 @@ fn Server.deliver(mut s: Server, mut poll: std.sys.Poller) needs { std.sys.Net, 
 
 /// Retries one parked command; true when it got its answer.
 fn retry(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>) -> bool {
+    db.select(c.dbi)
     let r = run(mut db, mut scripts, c.parked)
     if r is .Block(_) {
         if c.deadline == 0 || c.deadline > db.now_ms { return false }
@@ -333,7 +604,6 @@ fn retry(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>) -> bool {
     }
     c.waiting = false
     c.parked = []
-    pump(mut c, mut db, mut scripts)
     true
 }
 
@@ -349,7 +619,7 @@ fn Server.wake(mut s: Server, expired: bool, mut poll: std.sys.Poller) needs { s
                 let all = s.conns.values_view_mut()
                 if retry(mut all[i], mut s.db, mut s.scripts) {
                     s.waiting.retain { w => w != fd }
-                    s.settle(fd, mut poll)
+                    s.resume(fd, mut poll)
                 }
             }
         }
@@ -375,18 +645,20 @@ fn accept_all(mut s: Server, listener: std.os.Fd, mut poll: std.sys.Poller) need
         }
         if got < 0 { break }
         let fd = got.to_i32()
-        s.conns.insert(fd, Conn.new(fd))
+        s.next_id += 1
+        s.conns.insert(fd, Conn.new(fd, s.next_id))
         watch(mut poll, fd, std.sys.Interest.of(.Readable))
     }
 }
 
-pub fn serve(port: u16) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+pub fn serve(port: u16, move password: Vec<u8>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let listener = std.sys.Net.listen(.v4(std.sys.Ipv4Addr.LOCALHOST, port), std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move listener)
     std.sys.Net.set_nonblocking(listener, true)?
     let poll = std.sys.Poll.open()?
     std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
-    let s = Server { db: Db.new(), scripts: Map.new(), conns: Map.new(), waiting: [] }
+    let s = Server { db: Db.new(), scripts: Map.new(), conns: Map.new(), waiting: [], next_id: 0 }
+    s.db.password = move password
     let events: Vec<std.sys.PollEvent> = []
     loop (turn: u64 = 0) {
         let now = wall_ms()
@@ -406,8 +678,12 @@ pub fn serve(port: u16) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails
             if s.conns.index_of_opt(fd) is .Some(i) {
                 let all = s.conns.values_view_mut()
                 let alive = !(e.readable || e.hangup || e.error) || fill(mut all[i], fd)
-                pump(mut all[i], mut s.db, mut s.scripts)
-                if alive { s.settle(fd, mut poll) } else { s.drop(fd, mut poll) }
+                if alive {
+                    s.resume(fd, mut poll)
+                } else {
+                    pump(mut all[i], mut s.db, mut s.scripts)
+                    s.drop(fd, mut poll)
+                }
                 s.deliver(mut poll)
                 s.wake(false, mut poll)
                 s.deliver(mut poll)
@@ -417,6 +693,7 @@ pub fn serve(port: u16) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails
         s.db.now_ms = now_after
         s.wake(if s.next_deadline() is .Some(at) { at <= now_after } else { false }, mut poll)
         s.deliver(mut poll)
+        if s.db.stop { break }
         continue(turn + 1)
     }
 }

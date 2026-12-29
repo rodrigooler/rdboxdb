@@ -34,6 +34,7 @@ fn expire_at(mut db: Db, key: Vec<u8>, at: i64, flag: str) -> Reply fails { CmdE
     } else {
         let _ = db.expires.remove(key)
         db.expires.insert(key.clone(), at.to_u64())
+        db.touch(key)
         db.dirty = true
     }
     .Int(1)
@@ -80,7 +81,9 @@ pub fn keys_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
         }
         "PERSIST" => {
             need(a, 2)?
-            .Int(if db.kind(a[1]) != T_NONE && db.expires.remove(a[1]).is_some() { 1 } else { 0 })
+            let had = db.kind(a[1]) != T_NONE && db.expires.remove(a[1]).is_some()
+            if had { db.touch(a[1]) }
+            .Int(if had { 1 } else { 0 })
         }
         "KEYS" => {
             need(a, 2)?
@@ -112,11 +115,17 @@ pub fn keys_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             .Int((db.kinds.len() - dead).to_i64())
         }
         "FLUSHALL" | "FLUSHDB" => {
-            let now = db.now_ms
-            let subscribers = std.mem.replace(mut db.pubsub, PubSub.new())
-            db = Db.new()
-            db.pubsub = move subscribers
-            db.now_ms = now
+            if a.len() > 2 || (a.len() == 2 && upper(a[1]) != "ASYNC" && upper(a[1]) != "SYNC") { fail syntax() }
+            flush_space(mut db)
+            if name == "FLUSHALL" {
+                let current = db.index
+                for n in db.spaces.keys() {
+                    db.select(n)
+                    flush_space(mut db)
+                }
+                db.select(current)
+                db.spaces = Map.new()
+            }
             db.dirty = true
             ok()
         }
@@ -130,20 +139,15 @@ pub fn keys_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
 }
 
 fn rename(mut db: Db, from: Vec<u8>, to: Vec<u8>) fails { CmdError } {
-    let kind = db.kind(from)
-    if kind == T_NONE { fail CmdError { msg: "ERR no such key" } }
+    if db.kind(from) == T_NONE { fail CmdError { msg: "ERR no such key" } }
     if from == to { return }
-    let at = db.expires.lookup(from)
-    let _ = db.remove_key(to)
-    if db.strs.remove(from) is .Some(v) { db.strs.insert(to.clone(), move v) }
-    if db.lists.remove(from) is .Some(v) { db.lists.insert(to.clone(), move v) }
-    if db.hashes.remove(from) is .Some(v) { db.hashes.insert(to.clone(), move v) }
-    if db.sets.remove(from) is .Some(v) { db.sets.insert(to.clone(), move v) }
-    if db.zsets.remove(from) is .Some(v) { db.zsets.insert(to.clone(), move v) }
-    if db.streams.remove(from) is .Some(v) { db.streams.insert(to.clone(), move v) }
-    let _ = db.kinds.remove(from)
-    let _ = db.expires.remove(from)
-    db.kinds.insert(to.clone(), kind)
-    if at is .Some(ms) { db.expires.insert(to.clone(), ms) }
-    db.dirty = true
+    if db.take(from) is .Some(item) { db.place(to, item.clone()) }
+}
+
+fn flush_space(mut db: Db) {
+    if db.watchers.len() > 0 {
+        for k in db.kinds.keys() { db.touch(k) }
+    }
+    let empty = Space.new()
+    db.swap_space(mut empty)
 }

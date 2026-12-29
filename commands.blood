@@ -1,0 +1,15 @@
+namespace rdbx
+
+/// Every command rdboxdb answers, with Redis's arity (negative is a minimum).
+const COMMANDS: str = "ping:-1 echo:2 select:2 info:-1 time:1 config:-2 command:-1 wait:3 role:1 replicaof:3 slaveof:3 failover:-1 cluster:-2 readonly:1 readwrite:1 asking:1 debug:-2 shutdown:-1 acl:-2 auth:-2 hello:-1 reset:1 quit:-1 client:-2 multi:1 exec:1 discard:1 watch:-2 unwatch:1 publish:3 spublish:3 pubsub:-2 subscribe:-2 unsubscribe:-1 psubscribe:-2 punsubscribe:-1 ssubscribe:-2 sunsubscribe:-1 eval:-3 evalsha:-3 script:-2 del:-2 unlink:-2 exists:-2 type:2 expire:-3 pexpire:-3 expireat:-3 pexpireat:-3 ttl:2 pttl:2 persist:2 keys:2 scan:-2 dbsize:1 flushall:-1 flushdb:-1 rename:3 get:2 set:-3 setex:4 psetex:4 setnx:3 getdel:2 getset:3 mget:-2 mset:-3 incr:2 decr:2 incrby:3 decrby:3 incrbyfloat:3 append:3 strlen:2 hset:-4 hmset:-4 hsetnx:4 hget:3 hexists:3 hstrlen:3 hmget:-3 hgetall:2 hkeys:2 hvals:2 hlen:2 hscan:-3 hdel:-3 hincrby:4 hincrbyfloat:4 lpush:-3 rpush:-3 lpop:-2 rpop:-2 llen:2 lrange:4 lindex:3 lset:4 ltrim:4 lrem:4 lpos:-3 rpoplpush:3 lmove:5 brpoplpush:4 blmove:6 blpop:-3 brpop:-3 sadd:-3 srem:-3 smembers:2 scard:2 sismember:3 smismember:-3 spop:-2 sscan:-3 zadd:-4 zincrby:4 zscore:3 zmscore:-3 zcard:2 zcount:4 zrange:-4 zrevrange:-4 zrangebyscore:-4 zrevrangebyscore:-4 zrank:-3 zrevrank:-3 zrem:-3 zremrangebyscore:4 zremrangebyrank:4 zpopmin:-2 zpopmax:-2 bzpopmin:-3 bzpopmax:-3 zscan:-3 xadd:-5 xread:-4 xlen:2 xrange:-4 xrevrange:-4 xtrim:-4 xdel:-3"
+
+pub fn command_table() -> Map<str, i64> {
+    let out: Map<str, i64> = Map.new()
+    for item in COMMANDS.split(" ") {
+        let parts = item.split(":")
+        let name = parts[0].clone()
+        let arity = try { std.num.parse_i64(parts[1])? } catch { _ => 0 }
+        out.insert(move name, arity)
+    }
+    out
+}

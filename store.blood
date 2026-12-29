@@ -51,7 +51,76 @@ pub struct Stream {
     entries: std.VecDeque<StreamEntry>
     last_ms: u64
     last_seq: u64
+    /// Entries ever added and the newest deleted ID, for `XINFO` and group lag.
+    added: u64
+    deleted_ms: u64
+    deleted_seq: u64
 }
+
+/// An entry delivered to a consumer and not yet acknowledged.
+pub struct Pending {
+    ms: u64
+    seq: u64
+    consumer: Vec<u8>
+    at: u64
+    count: u64
+}
+
+pub struct Consumer {
+    seen: u64
+    /// Last successful read or claim; `None` until the first.
+    active: Option<u64>
+}
+
+pub struct Group {
+    last_ms: u64
+    last_seq: u64
+    /// Entries read so far; -1 once it cannot be known.
+    read: i64
+    /// Ordered by ID.
+    pel: Vec<Pending>
+    consumers: Map<Vec<u8>, Consumer>
+}
+
+/// The keyspace of a database that is not selected.
+pub struct Space {
+    kinds: Map<Vec<u8>, u8>
+    strs: Map<Vec<u8>, Vec<u8>>
+    lists: Map<Vec<u8>, std.VecDeque<Vec<u8>>>
+    hashes: Map<Vec<u8>, Map<Vec<u8>, Vec<u8>>>
+    sets: Map<Vec<u8>, Map<Vec<u8>, bool>>
+    zsets: Map<Vec<u8>, ZSet>
+    streams: Map<Vec<u8>, Stream>
+    expires: Map<Vec<u8>, u64>
+    hexp: Map<Vec<u8>, Map<Vec<u8>, u64>>
+    groups: Map<Vec<u8>, Map<Vec<u8>, Group>>
+}
+
+pub fn Space.new() -> Space {
+    Space { kinds: Map.new(), strs: Map.new(), lists: Map.new(), hashes: Map.new(), sets: Map.new(), zsets: Map.new(), streams: Map.new(), expires: Map.new(), hexp: Map.new(), groups: Map.new() }
+}
+
+/// Everything stored at one key, for `RENAME`, `COPY`, `MOVE` and `DUMP`.
+pub struct Item {
+    kind: u8
+    str_value: Vec<u8>
+    list: std.VecDeque<Vec<u8>>
+    hash: Map<Vec<u8>, Vec<u8>>
+    set: Map<Vec<u8>, bool>
+    zset: ZSet
+    stream: Stream
+    expires: Option<u64>
+    hexp: Map<Vec<u8>, u64>
+    groups: Map<Vec<u8>, Group>
+}
+
+pub fn Stream.new() -> Stream { Stream { entries: std.VecDeque.new(), last_ms: 0, last_seq: 0, added: 0, deleted_ms: 0, deleted_seq: 0 } }
+
+pub fn Item.new(kind: u8) -> Item {
+    Item { kind, str_value: [], list: std.VecDeque.new(), hash: Map.new(), set: Map.new(), zset: ZSet.new(), stream: Stream.new(), expires: .None, hexp: Map.new(), groups: Map.new() }
+}
+
+pub const DATABASES: u64 = 16
 
 /// One map per value type, because a `match` binding cannot be changed in place; `kinds` says which one owns a key.
 // shortcut: unseeded maps, fine for a local test server that only trusted clients reach.
@@ -68,11 +137,27 @@ pub struct Db {
     now_ms: u64
     /// Set by any write, so blocked clients are retried.
     dirty: bool
+    /// Field expiry times of the hashes that have any.
+    hexp: Map<Vec<u8>, Map<Vec<u8>, u64>>
+    /// Consumer groups of the streams that have any.
+    groups: Map<Vec<u8>, Map<Vec<u8>, Group>>
     pubsub: PubSub
+    index: u64
+    spaces: Map<u64, Space>
+    /// `"$db:" + key` to the clients watching it, and the clients whose watch broke.
+    watchers: Map<Vec<u8>, Map<i32, bool>>
+    broken: Map<i32, bool>
+    /// Empty means no `AUTH` is needed.
+    password: Vec<u8>
+    /// `FUNCTION LOAD`ed libraries: name to source.
+    libraries: Map<str, Vec<u8>>
+    arity: Map<str, i64>
+    /// Set by `SHUTDOWN`.
+    stop: bool
 }
 
 pub fn Db.new() -> Db {
-    Db { kinds: Map.new(), strs: Map.new(), lists: Map.new(), hashes: Map.new(), sets: Map.new(), zsets: Map.new(), streams: Map.new(), expires: Map.new(), now_ms: 0, dirty: false, pubsub: PubSub.new() }
+    Db { kinds: Map.new(), strs: Map.new(), lists: Map.new(), hashes: Map.new(), sets: Map.new(), zsets: Map.new(), streams: Map.new(), expires: Map.new(), now_ms: 0, dirty: false, pubsub: PubSub.new(), hexp: Map.new(), groups: Map.new(), index: 0, spaces: Map.new(), watchers: Map.new(), broken: Map.new(), password: [], libraries: Map.new(), arity: command_table(), stop: false }
 }
 
 pub fn Db.remove_key(mut db: Db, key: Vec<u8>) -> bool {
@@ -82,8 +167,13 @@ pub fn Db.remove_key(mut db: Db, key: Vec<u8>) -> bool {
         if kind == T_HASH { let _ = db.hashes.remove(key) }
         if kind == T_SET { let _ = db.sets.remove(key) }
         if kind == T_ZSET { let _ = db.zsets.remove(key) }
-        if kind == T_STREAM { let _ = db.streams.remove(key) }
+        if kind == T_STREAM {
+            let _ = db.streams.remove(key)
+            let _ = db.groups.remove(key)
+        }
+        if kind == T_HASH { let _ = db.hexp.remove(key) }
         let _ = db.expires.remove(key)
+        db.touch(key)
         db.dirty = true
         true
     } else {
@@ -97,7 +187,100 @@ pub fn Db.kind(mut db: Db, key: Vec<u8>) -> u8 {
         let _ = db.remove_key(key)
         return T_NONE
     }
+    if db.hexp.len() > 0 && db.hexp.contains(key) { db.purge_fields(key) }
     db.kinds.lookup(key) ?? T_NONE
+}
+
+/// Marks every client watching `key` in the current database.
+pub fn Db.touch(mut db: Db, key: Vec<u8>) {
+    if db.watchers.len() == 0 { return }
+    let n = db.index
+    if db.watchers.get_view(concat(bytes("$n:"), key)) is .Some(fds) {
+        for fd in fds.keys_view() { let _ = db.broken.put(fd, true) }
+    }
+}
+
+/// Drops the hash fields whose time has passed, and the hash once empty.
+fn Db.purge_fields(mut db: Db, key: Vec<u8>) {
+    let dead: Vec<Vec<u8>> = []
+    if db.hexp.get_view(key) is .Some(times) {
+        let names = times.keys_view()
+        let at = times.values_view()
+        for i in 0..names.len() { if at[i] <= db.now_ms { dead.push(names[i].clone()) } }
+    }
+    if dead.len() == 0 { return }
+    if db.hexp.index_of_opt(key) is .Some(i) {
+        let all = db.hexp.values_view_mut()
+        for f in dead { let _ = all[i].remove(f) }
+        if all[i].len() == 0 { let _ = db.hexp.remove(key) }
+    }
+    if db.hashes.index_of_opt(key) is .Some(i) {
+        let all = db.hashes.values_view_mut()
+        for f in dead { let _ = all[i].shift_remove(f) }
+    }
+    db.touch(key)
+    db.dirty = true
+    db.drop_if_empty(key)
+}
+
+/// Makes `n` the current database.
+pub fn Db.select(mut db: Db, n: u64) {
+    if n == db.index { return }
+    let next = db.spaces.remove(n) ?? Space.new()
+    db.swap_space(mut next)
+    db.spaces.insert(db.index, move next)
+    db.index = n
+}
+
+pub fn Db.swap_space(mut db: Db, mut s: Space) {
+    std.mem.swap(mut db.kinds, mut s.kinds)
+    std.mem.swap(mut db.strs, mut s.strs)
+    std.mem.swap(mut db.lists, mut s.lists)
+    std.mem.swap(mut db.hashes, mut s.hashes)
+    std.mem.swap(mut db.sets, mut s.sets)
+    std.mem.swap(mut db.zsets, mut s.zsets)
+    std.mem.swap(mut db.streams, mut s.streams)
+    std.mem.swap(mut db.expires, mut s.expires)
+    std.mem.swap(mut db.hexp, mut s.hexp)
+    std.mem.swap(mut db.groups, mut s.groups)
+}
+
+/// Removes the key and returns all it held.
+pub fn Db.take(mut db: Db, key: Vec<u8>) -> Option<Item> {
+    let kind = db.kind(key)
+    if kind == T_NONE { return .None }
+    let item = Item.new(kind)
+    if db.strs.remove(key) is .Some(v) { item.str_value = v.clone() }
+    if db.lists.remove(key) is .Some(v) { item.list = v.clone() }
+    if db.hashes.remove(key) is .Some(v) { item.hash = v.clone() }
+    if db.sets.remove(key) is .Some(v) { item.set = v.clone() }
+    if db.zsets.remove(key) is .Some(v) { item.zset = v.clone() }
+    if db.streams.remove(key) is .Some(v) { item.stream = v.clone() }
+    if db.hexp.remove(key) is .Some(v) { item.hexp = v.clone() }
+    if db.groups.remove(key) is .Some(v) { item.groups = v.clone() }
+    item.expires = db.expires.lookup(key)
+    let _ = db.remove_key(key)
+    .Some(move item)
+}
+
+/// Stores `item` at `key`, replacing what was there.
+pub fn Db.place(mut db: Db, key: Vec<u8>, move item: Item) {
+    let _ = db.remove_key(key)
+    let k = item.kind
+    db.kinds.insert(key.clone(), k)
+    if k == T_STRING { db.strs.insert(key.clone(), item.str_value.clone()) }
+    if k == T_LIST { db.lists.insert(key.clone(), item.list.clone()) }
+    if k == T_HASH { db.hashes.insert(key.clone(), item.hash.clone()) }
+    if k == T_SET { db.sets.insert(key.clone(), item.set.clone()) }
+    if k == T_ZSET { db.zsets.insert(key.clone(), item.zset.clone()) }
+    if k == T_STREAM {
+        db.streams.insert(key.clone(), item.stream.clone())
+        if item.groups.len() > 0 { db.groups.insert(key.clone(), item.groups.clone()) }
+    }
+    if item.hexp.len() > 0 { db.hexp.insert(key.clone(), item.hexp.clone()) }
+    if item.expires is .Some(at) { db.expires.insert(key.clone(), at) }
+    db.touch(key)
+    db.dirty = true
 }
 
 /// The type at `key` when it is missing or `want`; anything else is WRONGTYPE.
@@ -118,9 +301,10 @@ pub fn Db.open(mut db: Db, key: Vec<u8>, want: u8) -> u64 fails { CmdError } {
         if want == T_HASH { db.hashes.insert(key.clone(), Map.new()) }
         if want == T_SET { db.sets.insert(key.clone(), Map.new()) }
         if want == T_ZSET { db.zsets.insert(key.clone(), ZSet.new()) }
-        if want == T_STREAM { db.streams.insert(key.clone(), Stream { entries: std.VecDeque.new(), last_ms: 0, last_seq: 0 }) }
+        if want == T_STREAM { db.streams.insert(key.clone(), Stream.new()) }
     }
     db.dirty = true
+    db.touch(key)
     if want == T_LIST { return db.lists.index_of_opt(key) ?? 0 }
     if want == T_HASH { return db.hashes.index_of_opt(key) ?? 0 }
     if want == T_SET { return db.sets.index_of_opt(key) ?? 0 }
@@ -149,6 +333,7 @@ pub fn Db.set_string(mut db: Db, key: Vec<u8>, move value: Vec<u8>) {
     let _ = db.remove_key(key)
     db.kinds.insert(key.clone(), T_STRING)
     db.strs.insert(key.clone(), move value)
+    db.touch(key)
     db.dirty = true
 }
 
@@ -157,6 +342,7 @@ pub fn Db.put_string(mut db: Db, key: Vec<u8>, move value: Vec<u8>) {
     if db.strs.index_of_opt(key) is .Some(i) {
         let values = db.strs.values_view_mut()
         values[i] = move value
+        db.touch(key)
         db.dirty = true
     } else {
         db.set_string(key, move value)

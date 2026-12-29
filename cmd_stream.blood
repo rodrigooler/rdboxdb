@@ -65,6 +65,7 @@ fn append(mut s: Stream, id: Id, move fields: Vec<Vec<u8>>) {
     s.entries.push_back(StreamEntry { ms: id.ms, seq: id.seq, fields: move fields })
     s.last_ms = id.ms
     s.last_seq = id.seq
+    s.added += 1
 }
 
 fn remove_ids(mut s: Stream, ids: Vec<Id>) -> u64 {
