@@ -1,0 +1,156 @@
+namespace rdbx
+
+// HyperLogLog with Redis's hash, register layout and estimator, so counts match. Always dense:
+// STRLEN and GET differ from Redis, which starts sparse.
+const HLL_HEAD: u64 = 16
+const HLL_LEN: u64 = 12304
+
+@overflow(wrap)
+fn murmur64(data: [u8]) -> u64 {
+    let m: u64 = 0xc6a4a7935bd1e995
+    let n = data.len()
+    let h: u64 = 0xadc83b19 ^ (n * m)
+    let whole = n - n % 8
+    loop (i: u64 = 0) {
+        if i >= whole { break }
+        let k: u64 = 0
+        for b in 0..8 { k |= data[i + b].to_u64() << (8 * b) }
+        k *= m
+        k ^= k >> 47
+        k *= m
+        h ^= k
+        h *= m
+        continue(i + 8)
+    }
+    for b in 0..n - whole { h ^= data[whole + b].to_u64() << (8 * b) }
+    if n > whole { h *= m }
+    h ^= h >> 47
+    h *= m
+    h ^ (h >> 47)
+}
+
+fn reg_get(v: Vec<u8>, i: u64) -> u8 {
+    let at = HLL_HEAD + i * 6 / 8
+    let shift = i * 6 % 8
+    let two = v[at].to_u64() | (if at + 1 < v.len() { v[at + 1].to_u64() << 8 } else { 0 })
+    ((two >> shift) & 63).to_u8()
+}
+
+fn reg_set(mut v: Vec<u8>, i: u64, x: u8) {
+    let at = HLL_HEAD + i * 6 / 8
+    let shift = i * 6 % 8
+    let two = v[at].to_u64() | (if at + 1 < v.len() { v[at + 1].to_u64() << 8 } else { 0 })
+    let next = (two & (0xffff ^ (63 << shift))) | (x.to_u64() << shift)
+    v[at] = (next & 255).to_u8()
+    if at + 1 < v.len() { v[at + 1] = ((next >> 8) & 255).to_u8() }
+}
+
+fn hll_new() -> Vec<u8> {
+    let v: Vec<u8> = Vec.filled(HLL_LEN, 0)
+    v[0] = 'H'
+    v[1] = 'Y'
+    v[2] = 'L'
+    v[3] = 'L'
+    v
+}
+
+fn hll_load(mut db: Db, key: Vec<u8>) -> Option<Vec<u8>> fails { CmdError } {
+    if !db.expect(key, T_STRING)? { return .None }
+    let v = db.strs.get_cloned(key) ?? []
+    if v.len() != HLL_LEN || v[0] != 'H' || v[1] != 'Y' || v[2] != 'L' || v[3] != 'L' || v[4] != 0 {
+        fail CmdError { msg: "WRONGTYPE Key is not a valid HyperLogLog string value." }
+    }
+    .Some(v)
+}
+
+fn sigma(from: f64) -> f64 {
+    if from == 1.0 { return std.f64.INFINITY }
+    let x = from
+    let y: f64 = 1.0
+    let z = from
+    loop {
+        x *= x
+        let before = z
+        z += x * y
+        y += y
+        if before == z { break z }
+    }
+}
+
+fn tau(from: f64) -> f64 {
+    if from == 0.0 || from == 1.0 { return 0.0 }
+    let x = from
+    let y: f64 = 1.0
+    let z = 1.0 - from
+    loop {
+        x = std.f64.sqrt(x)
+        let before = z
+        y *= 0.5
+        z -= (1.0 - x) * (1.0 - x) * y
+        if before == z { break z / 3.0 }
+    }
+}
+
+fn hll_estimate(v: Vec<u8>) -> i64 {
+    let histo: Vec<u64> = Vec.filled(64, 0)
+    for i in 0..16384 { histo[reg_get(v, i).to_u64()] += 1 }
+    let m = 16384.0
+    let z = m * tau((m - histo[51].to_f64()) / m)
+    for k in 0..50 {
+        z += histo[50 - k].to_f64()
+        z *= 0.5
+    }
+    z += m * sigma(histo[0].to_f64() / m)
+    std.f64.round(0.721347520444481703680 * m * m / z).to_i64()
+}
+
+fn merge(mut into: Vec<u8>, from: Vec<u8>) {
+    for i in 0..16384 {
+        let x = reg_get(from, i)
+        if x > reg_get(into, i) { reg_set(mut into, i, x) }
+    }
+}
+
+pub fn hll_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    need(a, 2)?
+    let key = a[1].clone()
+    match name {
+        "PFADD" => {
+            let found = hll_load(mut db, key)?
+            let changed = found.is_none()
+            let v = if found is .Some(x) { x.clone() } else { hll_new() }
+            for k in 2..a.len() {
+                let h = murmur64(a[k])
+                let at = h & 16383
+                let bits = (h >> 14) | (1 << 50)
+                let count: u8 = 1
+                while bits & 1 == 0 {
+                    count += 1
+                    bits >>= 1
+                }
+                if count > reg_get(v, at) {
+                    reg_set(mut v, at, count)
+                    changed = true
+                }
+            }
+            if changed { db.put_string(key, move v) }
+            .Int(if changed { 1 } else { 0 })
+        }
+        "PFCOUNT" => {
+            let all = hll_new()
+            for k in 1..a.len() {
+                if hll_load(mut db, a[k])? is .Some(v) { merge(mut all, v) }
+            }
+            .Int(hll_estimate(all))
+        }
+        "PFMERGE" => {
+            let all = hll_new()
+            for k in 1..a.len() {
+                if hll_load(mut db, a[k])? is .Some(v) { merge(mut all, v) }
+            }
+            db.put_string(key, move all)
+            ok()
+        }
+        _ => fail missing(name),
+    }
+}

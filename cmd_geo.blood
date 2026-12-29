@@ -1,0 +1,354 @@
+namespace rdbx
+
+// Geo sets are sorted sets scored by a 52-bit geohash, computed as Redis does.
+const LON_MAX: f64 = 180.0
+const LAT_MAX: f64 = 85.05112878
+const EARTH: f64 = 6372797.560856
+const CELLS: f64 = 67108864.0
+
+struct Point { lon: f64, lat: f64 }
+
+struct Hit { member: Vec<u8>, dist: f64, score: f64, at: Point }
+
+struct Search {
+    center: Option<Point>
+    radius: f64
+    width: f64
+    height: f64
+    unit: f64
+    by_box: bool
+    order: i64
+    count: u64
+    any: bool
+    coord: bool
+    dist: bool
+    hash: bool
+    store: Option<Vec<u8>>
+    store_dist: bool
+}
+
+fn spread(x: u64) -> u64 {
+    let out: u64 = 0
+    for i in 0..26 { out |= ((x >> i) & 1) << (2 * i) }
+    out
+}
+
+fn squash(x: u64) -> u64 {
+    let out: u64 = 0
+    for i in 0..26 { out |= ((x >> (2 * i)) & 1) << i }
+    out
+}
+
+fn cell(x: f64, lo: f64, hi: f64) -> u64 {
+    std.num.min(std.f64.floor((x - lo) / (hi - lo) * CELLS).to_u64(), 67108863)
+}
+
+fn geo_encode(p: Point, lat_max: f64) -> u64 {
+    spread(cell(p.lat, -lat_max, lat_max)) | (spread(cell(p.lon, -LON_MAX, LON_MAX)) << 1)
+}
+
+fn middle(i: u64, max: f64) -> f64 {
+    let lo = -max + (i.to_f64() / CELLS) * (max * 2.0)
+    let hi = -max + ((i.to_f64() + 1.0) / CELLS) * (max * 2.0)
+    std.f64.max(-max, std.f64.min(max, (lo + hi) / 2.0))
+}
+
+fn decode(score: f64) -> Point {
+    let bits = std.f64.floor(score).to_u64()
+    Point { lat: middle(squash(bits), LAT_MAX), lon: middle(squash(bits >> 1), LON_MAX) }
+}
+
+fn rad(x: f64) -> f64 { x * (std.f64.PI / 180.0) }
+
+fn lat_distance(a: f64, b: f64) -> f64 { EARTH * std.f64.abs(rad(b) - rad(a)) }
+
+fn distance(a: Point, b: Point) -> f64 {
+    let v = std.f64.sin((rad(b.lon) - rad(a.lon)) / 2.0)
+    if v == 0.0 { return lat_distance(a.lat, b.lat) }
+    let u = std.f64.sin((rad(b.lat) - rad(a.lat)) / 2.0)
+    let h = u * u + std.f64.cos(rad(a.lat)) * std.f64.cos(rad(b.lat)) * v * v
+    2.0 * EARTH * std.f64.asin(std.f64.sqrt(h))
+}
+
+fn four(x: f64) -> Reply {
+    let n = std.f64.round(x * 10000.0).to_u64()
+    let frac = "${n % 10000 + 10000}"
+    .Bulk(bytes("${n / 10000}.${frac[1..5]}"))
+}
+
+fn unit_of(b: [u8]) -> f64 fails { CmdError } {
+    match upper(b) {
+        "M" => 1.0,
+        "KM" => 1000.0,
+        "FT" => 0.3048,
+        "MI" => 1609.34,
+        _ => fail CmdError { msg: "ERR unsupported unit provided. please use M, KM, FT, MI" },
+    }
+}
+
+fn point(lon: [u8], lat: [u8]) -> Point fails { CmdError } {
+    let p = Point { lon: float(lon)?, lat: float(lat)? }
+    if !(p.lon >= -LON_MAX && p.lon <= LON_MAX && p.lat >= -LAT_MAX && p.lat <= LAT_MAX) {
+        fail CmdError { msg: "ERR invalid longitude,latitude pair ${six(p.lon)},${six(p.lat)}" }
+    }
+    p
+}
+
+fn six(x: f64) -> str {
+    let n = std.f64.round(std.f64.abs(x) * 1000000.0).to_u64()
+    let frac = "${n % 1000000 + 1000000}"
+    let sign = if x < 0.0 { "-" } else { "" }
+    "$sign${n / 1000000}.${frac[1..7]}"
+}
+
+fn member_point(mut db: Db, key: Vec<u8>, member: Vec<u8>) -> Option<Point> fails { CmdError } {
+    if z_score(mut db, key, member)? is .Some(s) { .Some(decode(s)) } else { .None }
+}
+
+fn coords(p: Point) -> Reply {
+    let out: Vec<Reply> = []
+    out.push(.Double(p.lon))
+    out.push(.Double(p.lat))
+    .Array(out)
+}
+
+fn geo_add(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    let zadd: Vec<Vec<u8>> = []
+    zadd.push(bytes("ZADD"))
+    zadd.push(a[1].clone())
+    let first = loop (i: u64 = 2) {
+        if i >= a.len() { break i }
+        let opt = upper(a[i])
+        if opt == "NX" || opt == "XX" || opt == "CH" {
+            zadd.push(a[i].clone())
+            continue(i + 1)
+        }
+        break i
+    }
+    if first >= a.len() || (a.len() - first) % 3 != 0 { fail syntax() }
+    loop (i: u64 = first) {
+        if i >= a.len() { break }
+        let score = geo_encode(point(a[i], a[i + 1])?, LAT_MAX)
+        zadd.push(bytes("$score"))
+        zadd.push(a[i + 2].clone())
+        continue(i + 3)
+    }
+    zset_command(mut db, "ZADD", zadd)?
+}
+
+/// Parses the options of `GEOSEARCH`, `GEOSEARCHSTORE` and `GEORADIUS` from `at` on.
+fn options(mut db: Db, key: Vec<u8>, a: Vec<Vec<u8>>, at: u64, mut s: Search, name: str) fails { CmdError } {
+    let search = name == "GEOSEARCH" || name == "GEOSEARCHSTORE"
+    let storing = name == "GEORADIUS" || name == "GEORADIUSBYMEMBER"
+    let froms: u64 = 0
+    let bys: u64 = 0
+    let exists = db.expect(key, T_ZSET)?
+    loop (i: u64 = at) {
+        if i >= a.len() { break }
+        let opt = upper(a[i])
+        let left = a.len() - i - 1
+        if opt == "WITHCOORD" { s.coord = true; continue(i + 1) }
+        if opt == "WITHDIST" { s.dist = true; continue(i + 1) }
+        if opt == "WITHHASH" { s.hash = true; continue(i + 1) }
+        if opt == "ASC" { s.order = 1; continue(i + 1) }
+        if opt == "DESC" { s.order = -1; continue(i + 1) }
+        if opt == "ANY" { s.any = true; continue(i + 1) }
+        if opt == "COUNT" && left >= 1 {
+            let n = int(a[i + 1])?
+            if n <= 0 { fail CmdError { msg: "ERR COUNT must be > 0" } }
+            s.count = n.to_u64()
+            continue(i + 2)
+        }
+        if opt == "STORE" && storing && left >= 1 {
+            s.store = .Some(a[i + 1].clone())
+            s.store_dist = false
+            continue(i + 2)
+        }
+        if opt == "STOREDIST" && storing && left >= 1 {
+            s.store = .Some(a[i + 1].clone())
+            s.store_dist = true
+            continue(i + 2)
+        }
+        if opt == "STOREDIST" && name == "GEOSEARCHSTORE" { s.store_dist = true; continue(i + 1) }
+        if search && opt == "FROMMEMBER" && left >= 1 {
+            froms += 1
+            if exists {
+                s.center = member_point(mut db, key, a[i + 1])?
+                if s.center.is_none() { fail CmdError { msg: "ERR could not decode requested zset member" } }
+            }
+            continue(i + 2)
+        }
+        if search && opt == "FROMLONLAT" && left >= 2 {
+            froms += 1
+            s.center = .Some(point(a[i + 1], a[i + 2])?)
+            continue(i + 3)
+        }
+        if search && opt == "BYRADIUS" && left >= 2 {
+            bys += 1
+            s.radius = float(a[i + 1])?
+            if s.radius < 0.0 { fail CmdError { msg: "ERR radius cannot be negative" } }
+            s.unit = unit_of(a[i + 2])?
+            continue(i + 3)
+        }
+        if search && opt == "BYBOX" && left >= 3 {
+            bys += 1
+            s.by_box = true
+            s.width = float(a[i + 1])?
+            s.height = float(a[i + 2])?
+            if s.width < 0.0 || s.height < 0.0 { fail CmdError { msg: "ERR height or width cannot be negative" } }
+            s.unit = unit_of(a[i + 3])?
+            continue(i + 4)
+        }
+        fail syntax()
+    }
+    let lower = if name == "GEOSEARCH" { "geosearch" } else { "geosearchstore" }
+    if search && froms != 1 { fail CmdError { msg: "ERR exactly one of FROMMEMBER or FROMLONLAT can be specified for $lower" } }
+    if search && bys != 1 { fail CmdError { msg: "ERR exactly one of BYRADIUS and BYBOX can be specified for $lower" } }
+    if s.any && s.count == 0 { fail CmdError { msg: "ERR the ANY argument requires COUNT argument" } }
+    let with = s.coord || s.dist || s.hash
+    if with && (s.store.is_some() || name == "GEOSEARCHSTORE") {
+        let what = if name == "GEOSEARCHSTORE" { "GEOSEARCHSTORE" } else { "STORE option in GEORADIUS" }
+        fail CmdError { msg: "ERR $what is not compatible with WITHDIST, WITHHASH and WITHCOORD options" }
+    }
+}
+
+fn hits(mut db: Db, key: Vec<u8>, s: Search) -> Vec<Hit> fails { CmdError } {
+    let found: Vec<Hit> = []
+    let n = z_len(mut db, key)?
+    if s.center is .Some(c) {
+        for it in z_slice(mut db, key, 0, n)? {
+            let p = decode(it.score)
+            let d = distance(c, p)
+            let inside = if s.by_box {
+                lat_distance(c.lat, p.lat) <= s.height * s.unit / 2.0 && distance(Point { lon: c.lon, lat: p.lat }, p) <= s.width * s.unit / 2.0
+            } else {
+                d <= s.radius * s.unit
+            }
+            if inside { found.push(Hit { member: it.member.clone(), dist: d, score: it.score, at: p }) }
+            if s.any && found.len() == s.count { break }
+        }
+    }
+    // COUNT without ANY returns the nearest, so it sorts even when no order was asked.
+    let order = if s.order == 0 && s.count > 0 && !s.any { 1 } else { s.order }
+    if order != 0 {
+        found.sort_by { x, y =>
+            let dx = if order > 0 { x.dist } else { y.dist }
+            let dy = if order > 0 { y.dist } else { x.dist }
+            if dx < dy { .Less } else if dx > dy { .Greater } else { .Equal }
+        }
+    }
+    if s.count > 0 && found.len() > s.count { found = found.slice(0, s.count) }
+    found
+}
+
+fn answer(mut db: Db, key: Vec<u8>, s: Search, dest: Option<Vec<u8>>) -> Reply fails { CmdError } {
+    let found = hits(mut db, key, s)?
+    if dest is .Some(to) {
+        let items: Vec<ZItem> = []
+        for h in found {
+            let score = if s.store_dist { h.dist / s.unit } else { h.score }
+            items.push(ZItem { score, member: h.member.clone() })
+        }
+        return store_zset(mut db, to.clone(), items)
+    }
+    let out: Vec<Reply> = []
+    for h in found {
+        if !(s.coord || s.dist || s.hash) {
+            out.push(.Bulk(h.member.clone()))
+            continue
+        }
+        let row: Vec<Reply> = []
+        row.push(.Bulk(h.member.clone()))
+        if s.dist { row.push(four(h.dist / s.unit)) }
+        if s.hash { row.push(.Int(std.f64.floor(h.score).to_i64())) }
+        if s.coord { row.push(coords(h.at)) }
+        out.push(.Array(row))
+    }
+    .Array(out)
+}
+
+fn blank() -> Search {
+    Search { center: .None, radius: 0.0, width: 0.0, height: 0.0, unit: 1.0, by_box: false, order: 0, count: 0, any: false, coord: false, dist: false, hash: false, store: .None, store_dist: false }
+}
+
+pub fn geo_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    need(a, 2)?
+    let key = a[1].clone()
+    match name {
+        "GEOADD" => geo_add(mut db, a)?,
+        "GEOPOS" => {
+            let _ = db.expect(key, T_ZSET)?
+            let out: Vec<Reply> = []
+            for k in 2..a.len() {
+                if member_point(mut db, key, a[k])? is .Some(p) { out.push(coords(p)) } else { out.push(.NilArray) }
+            }
+            .Array(out)
+        }
+        "GEOHASH" => {
+            let _ = db.expect(key, T_ZSET)?
+            let out: Vec<Reply> = []
+            for k in 2..a.len() {
+                if member_point(mut db, key, a[k])? is .Some(p) {
+                    let bits = geo_encode(p, 90.0)
+                    let letters = "0123456789bcdefghjkmnpqrstuvwxyz"
+                    let word: Vec<u8> = []
+                    for i in 0..11 {
+                        let at = if i == 10 { 0 } else { (bits >> (52 - (i + 1) * 5)) & 31 }
+                        word.push(letters.byte(at))
+                    }
+                    out.push(.Bulk(word))
+                } else {
+                    out.push(.Nil)
+                }
+            }
+            .Array(out)
+        }
+        "GEODIST" => {
+            need(a, 4)?
+            if a.len() > 5 { fail syntax() }
+            let unit = if a.len() == 5 { unit_of(a[4])? } else { 1.0 }
+            let p = member_point(mut db, key, a[2])?
+            let q = member_point(mut db, key, a[3])?
+            if p is .Some(x) && q is .Some(y) { four(distance(x, y) / unit) } else { .Nil }
+        }
+        "GEOSEARCH" => {
+            let s = blank()
+            options(mut db, key, a, 2, mut s, name)?
+            answer(mut db, key, s, .None)?
+        }
+        "GEOSEARCHSTORE" => {
+            need(a, 3)?
+            let from = a[2].clone()
+            let s = blank()
+            options(mut db, from, a, 3, mut s, name)?
+            answer(mut db, from, s, .Some(key.clone()))?
+        }
+        "GEORADIUS" | "GEORADIUS_RO" => {
+            need(a, 6)?
+            let s = blank()
+            let _ = db.expect(key, T_ZSET)?
+            s.center = .Some(point(a[2], a[3])?)
+            s.radius = float(a[4])?
+            if s.radius < 0.0 { fail CmdError { msg: "ERR radius cannot be negative" } }
+            s.unit = unit_of(a[5])?
+            options(mut db, key, a, 6, mut s, name)?
+            let dest = s.store.clone()
+            answer(mut db, key, s, dest)?
+        }
+        "GEORADIUSBYMEMBER" | "GEORADIUSBYMEMBER_RO" => {
+            need(a, 5)?
+            let s = blank()
+            if db.expect(key, T_ZSET)? {
+                s.center = member_point(mut db, key, a[2])?
+                if s.center.is_none() { fail CmdError { msg: "ERR could not decode requested zset member" } }
+            }
+            s.radius = float(a[3])?
+            if s.radius < 0.0 { fail CmdError { msg: "ERR radius cannot be negative" } }
+            s.unit = unit_of(a[4])?
+            options(mut db, key, a, 5, mut s, name)?
+            let dest = s.store.clone()
+            answer(mut db, key, s, dest)?
+        }
+        _ => fail missing(name),
+    }
+}

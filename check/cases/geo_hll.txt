@@ -1,0 +1,77 @@
+# HyperLogLog
+pfadd h
+pfadd h
+pfcount h
+pfadd h a b c d e f g
+pfadd h a
+pfcount h
+pfadd h2 x y z a
+pfcount h h2
+pfcount nokey
+pfmerge h3 h h2
+pfcount h3
+pfmerge h4
+pfcount h4
+set notll v
+pfadd notll a
+pfcount notll
+rpush pl a
+pfadd pl a
+type h
+expire h 100
+pfadd h zz
+ttl h
+eval "for i=1,3000 do redis.call('pfadd','big','el'..i) end return redis.call('pfcount','big')" 0
+eval "for i=1,60000 do redis.call('pfadd','big2','user:'..i) end return redis.call('pfcount','big2','big')" 0
+# Geo
+geoadd g 13.361389 38.115556 Palermo 15.087269 37.502669 Catania
+geoadd g nx 13.5 38 Palermo
+geoadd g xx ch 13.5 38 Palermo
+geoadd g ch 13.361389 38.115556 Palermo
+geoadd g 200 10 bad
+geoadd g 10 -86 bad
+geoadd g 10 10
+geoadd g 12.758489 38.788135 edge1 17.241510 38.788135 edge2 -122.27652 37.805186 sf -0.1276 51.5072 london 179.99999 0.00001 far
+geopos g Palermo Catania nope
+geopos nokey a
+geodist g Palermo Catania
+geodist g Palermo Catania km
+geodist g Palermo Catania mi
+geodist g Palermo Catania ft
+geodist g Palermo nope
+geodist g Palermo Catania yd
+geohash g Palermo Catania sf london far nope
+zscore g Palermo
+zscore g sf
+zrange g 0 -1 withscores
+geosearch g fromlonlat 15 37 byradius 200 km asc
+geosearch g fromlonlat 15 37 byradius 200 km asc withcoord withdist withhash
+geosearch g frommember Palermo byradius 500 km desc withdist
+geosearch g fromlonlat 15 37 bybox 400 400 km asc withdist
+geosearch g fromlonlat 15 37 byradius 20000 km asc count 3 withdist
+geosearch g fromlonlat 15 37 byradius 20000 km desc count 2
+geosearch nokey fromlonlat 15 37 byradius 200 km
+geosearch g frommember nope byradius 1 km
+geosearch g fromlonlat 15 37 asc
+geosearch g byradius 1 km
+geosearch g fromlonlat 15 37 byradius -1 km
+geosearch g fromlonlat 15 37 byradius 1 km any
+geosearch g fromlonlat 15 37 byradius 1 km count 0
+geosearchstore gs g fromlonlat 15 37 byradius 200 km asc
+zrange gs 0 -1 withscores
+geosearchstore gs g fromlonlat 15 37 byradius 200 km storedist
+zrange gs 0 -1
+geosearchstore gs g fromlonlat 0 0 byradius 1 km
+exists gs
+geosearchstore gs g fromlonlat 0 0 byradius 1 km withdist
+georadius g 15 37 200 km asc withdist withcoord
+georadius g 15 37 200 km store gr
+zrange gr 0 -1
+georadius g 15 37 200 km storedist gr2 count 1
+zrange gr2 0 -1
+georadius g 15 37 200 km store gr withdist
+georadius_ro g 15 37 200 km store gr
+georadius_ro g 15 37 200 km asc
+georadiusbymember g Palermo 200 km asc withdist
+georadiusbymember_ro g Palermo 200 km desc
+georadiusbymember g nope 200 km

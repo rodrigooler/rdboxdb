@@ -28,6 +28,8 @@ fn route(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         "HEXPIRE" | "HPEXPIRE" | "HEXPIREAT" | "HPEXPIREAT" | "HTTL" | "HPTTL" | "HEXPIRETIME" | "HPEXPIRETIME" | "HPERSIST" | "HGETEX" | "HGETDEL" | "HSETEX" | "HRANDFIELD" => hash_extra_command(mut db, name, a)?,
         "LPUSHX" | "RPUSHX" | "LINSERT" | "LPOS" | "LMPOP" | "BLMPOP" => list_extra_command(mut db, name, a)?,
         "SINTER" | "SUNION" | "SDIFF" | "SINTERSTORE" | "SUNIONSTORE" | "SDIFFSTORE" | "SINTERCARD" | "SUNIONCARD" | "SDIFFCARD" | "SMOVE" | "SRANDMEMBER" => set_extra_command(mut db, name, a)?,
+        "PFADD" | "PFCOUNT" | "PFMERGE" => hll_command(mut db, name, a)?,
+        "GEOADD" | "GEOPOS" | "GEODIST" | "GEOHASH" | "GEOSEARCH" | "GEOSEARCHSTORE" | "GEORADIUS" | "GEORADIUS_RO" | "GEORADIUSBYMEMBER" | "GEORADIUSBYMEMBER_RO" => geo_command(mut db, name, a)?,
         "XGROUP" | "XREADGROUP" | "XACK" | "XPENDING" | "XCLAIM" | "XAUTOCLAIM" | "XINFO" | "XSETID" | "XDELEX" | "XACKDEL" => group_commands(mut db, name, a)?,
         "COPY" | "MOVE" | "SWAPDB" | "RENAMENX" | "RANDOMKEY" | "TOUCH" | "EXPIRETIME" | "PEXPIRETIME" | "OBJECT" | "SORT" | "SORT_RO" | "DUMP" | "RESTORE" => generic_command(mut db, name, a)?,
         "DEL" | "UNLINK" | "EXISTS" | "TYPE" | "EXPIRE" | "PEXPIRE" | "EXPIREAT" | "PEXPIREAT" | "TTL" | "PTTL" | "PERSIST" | "KEYS" | "SCAN" | "DBSIZE" | "FLUSHALL" | "FLUSHDB" | "RENAME" => keys_command(mut db, name, a)?,
