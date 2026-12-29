@@ -20,6 +20,9 @@ fn set_with_options(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let xx = false
     let keep = false
     let want_old = false
+    // `IFEQ v` / `IFNE v`: the current value must (not) be `v`.
+    let condition = ""
+    let expected: Vec<u8> = []
     loop (i: u64 = 3) {
         if i >= a.len() { break }
         let opt = upper(a[i])
@@ -28,6 +31,12 @@ fn set_with_options(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         if opt == "KEEPTTL" { keep = true; continue(i + 1) }
         if opt == "GET" { want_old = true; continue(i + 1) }
         if i + 1 >= a.len() { fail syntax() }
+        if opt == "IFEQ" || opt == "IFNE" {
+            if condition != "" { fail syntax() }
+            condition = opt.clone()
+            expected = a[i + 1].clone()
+            continue(i + 2)
+        }
         let n = expire_ms(int(a[i + 1])?, "set")?
         let now = db.now_ms.to_i64()
         if opt == "EX" { at = now + n * 1000 }
@@ -37,11 +46,12 @@ fn set_with_options(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         else { fail syntax() }
         continue(i + 2)
     }
-    if (nx && xx) || (keep && at != 0) { fail syntax() }
+    if (nx && xx) || (keep && at != 0) || (condition != "" && (nx || xx)) { fail syntax() }
     let old: Option<Vec<u8>> = .None
     if want_old { old = read_string(mut db, a[1])? }
+    if condition != "" { let _ = db.expect(a[1], T_STRING)? }
     let exists = db.kind(a[1]) != T_NONE
-    if (nx && exists) || (xx && !exists) {
+    if (nx && exists) || (xx && !exists) || (condition != "" && !holds(mut db, a[1], condition, expected)?) {
         return if want_old { value_reply(old) } else { .Nil }
     }
     let previous = db.expires.lookup(a[1])
@@ -49,6 +59,70 @@ fn set_with_options(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     if keep && previous is .Some(ms) { db.expires.insert(a[1].clone(), ms) }
     if at != 0 { db.expires.insert(a[1].clone(), at.to_u64()) }
     if want_old { value_reply(old) } else { ok() }
+}
+
+/// `IFEQ` needs the key to equal `expected`; `IFNE` also passes when there is no key.
+fn holds(mut db: Db, key: Vec<u8>, condition: str, expected: Vec<u8>) -> bool fails { CmdError } {
+    let kind = db.kind(key)
+    if kind != T_NONE && kind != T_STRING { fail CmdError { msg: "ERR Key should be of string type if conditions are specified" } }
+    if read_string(mut db, key)? is .Some(v) { (v == expected) == (condition == "IFEQ") } else { condition == "IFNE" }
+}
+
+/// `DELEX key [IFEQ v | IFNE v]`; the digest conditions need XXH3 and are refused.
+fn delete_if(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    if a.len() == 2 { return .Int(if db.remove_key(a[1]) { 1 } else { 0 }) }
+    if db.kind(a[1]) == T_NONE { return .Int(0) }
+    if a.len() != 4 { fail wrong_args("delex") }
+    let condition = upper(a[2])
+    if condition == "IFDEQ" || condition == "IFDNE" { fail CmdError { msg: "ERR $condition is not supported by rdboxdb (no XXH3 digest)" } }
+    if condition != "IFEQ" && condition != "IFNE" { fail CmdError { msg: "ERR Invalid condition. Use IFEQ, IFNE, IFDEQ, or IFDNE" } }
+    if !holds(mut db, a[1], condition, a[3])? { return .Int(0) }
+    let _ = db.remove_key(a[1])
+    .Int(1)
+}
+
+/// `MSETEX numkeys key value... [NX|XX] [EX|PX|EXAT|PXAT n | KEEPTTL]`: all the keys or none.
+fn multi_set(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    let count = try { int(a[1])? } catch { CmdError { .. } => fail CmdError { msg: "ERR invalid numkeys value" } }
+    if count <= 0 { fail CmdError { msg: "ERR invalid numkeys value" } }
+    if count.to_u64() > (a.len() - 2) / 2 { fail CmdError { msg: "ERR wrong number of key-value pairs" } }
+    let end = 2 + 2 * count.to_u64()
+    let nx = false
+    let xx = false
+    let keep = false
+    let at: i64 = 0
+    loop (i: u64 = end) {
+        if i >= a.len() { break }
+        let opt = upper(a[i])
+        if opt == "NX" { nx = true; continue(i + 1) }
+        if opt == "XX" { xx = true; continue(i + 1) }
+        if opt == "KEEPTTL" { keep = true; continue(i + 1) }
+        if i + 1 >= a.len() || at != 0 { fail syntax() }
+        let n = expire_ms(int(a[i + 1])?, "msetex")?
+        let now = db.now_ms.to_i64()
+        if opt == "EX" { at = now + n * 1000 }
+        else if opt == "PX" { at = now + n }
+        else if opt == "EXAT" { at = n * 1000 }
+        else if opt == "PXAT" { at = n }
+        else { fail syntax() }
+        continue(i + 2)
+    }
+    if (nx && xx) || (keep && at != 0) { fail syntax() }
+    loop (i: u64 = 2) {
+        if i >= end { break }
+        let exists = db.kind(a[i]) != T_NONE
+        if (nx && exists) || (xx && !exists) { return .Int(0) }
+        continue(i + 2)
+    }
+    loop (i: u64 = 2) {
+        if i >= end { break }
+        let previous = db.expires.lookup(a[i])
+        db.set_string(a[i], a[i + 1].clone())
+        if keep && previous is .Some(ms) { db.expires.insert(a[i].clone(), ms) }
+        if at != 0 { db.expires.insert(a[i].clone(), at.to_u64()) }
+        continue(i + 2)
+    }
+    .Int(1)
 }
 
 fn add(mut db: Db, key: Vec<u8>, delta: i64) -> Reply fails { CmdError } {
@@ -64,6 +138,8 @@ pub fn string_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { C
     let key = a[1].clone()
     match name {
         "GET" => value_reply(read_string(mut db, key)?),
+        "DELEX" => delete_if(mut db, a)?,
+        "MSETEX" => multi_set(mut db, a)?,
         "SET" => {
             need(a, 3)?
             set_with_options(mut db, a)?

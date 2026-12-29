@@ -1,0 +1,40 @@
+msetex 2 ma 1 mb 2 ex 100
+ttl ma
+msetex 2 ma 1 mc 3 nx
+exists mc
+msetex 1 ma 5 keepttl
+ttl ma
+msetex 1 mz 1 xx
+msetex 1 mz 1 xx px 100
+msetex 0 a b
+msetex 2 a 1
+msetex x a 1
+msetex 1 a 1 ex 0
+msetex 1 a 1 nx xx
+msetex 1 a 1 ex 1 px 2
+msetex 1 a 1 wat
+set dk v
+delex dk ifeq x
+delex dk ifne v
+delex dk ifeq v
+delex dk ifeq v
+set dk v
+delex dk
+delex nokey ifeq v
+delex dk bad v
+rpush dl a
+delex dl ifeq a
+delex dl
+set ck v
+set ck w ifeq v
+set ck x ifeq nope
+set nk w ifeq zz
+set nk2 w ifne zz
+get nk2
+set ck y ifeq w get
+set ck z ifeq nope get
+get ck
+set ck y ifeq x nx
+set ck y ifne
+rpush cl a
+set cl x ifeq a

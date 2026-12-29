@@ -33,7 +33,7 @@ fn route(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         "XGROUP" | "XREADGROUP" | "XACK" | "XPENDING" | "XCLAIM" | "XAUTOCLAIM" | "XINFO" | "XSETID" | "XDELEX" | "XACKDEL" => group_commands(mut db, name, a)?,
         "COPY" | "MOVE" | "SWAPDB" | "RENAMENX" | "RANDOMKEY" | "TOUCH" | "EXPIRETIME" | "PEXPIRETIME" | "OBJECT" | "SORT" | "SORT_RO" | "DUMP" | "RESTORE" => generic_command(mut db, name, a)?,
         "DEL" | "UNLINK" | "EXISTS" | "TYPE" | "EXPIRE" | "PEXPIRE" | "EXPIREAT" | "PEXPIREAT" | "TTL" | "PTTL" | "PERSIST" | "KEYS" | "SCAN" | "DBSIZE" | "FLUSHALL" | "FLUSHDB" | "RENAME" => keys_command(mut db, name, a)?,
-        "GET" | "SET" | "SETEX" | "PSETEX" | "SETNX" | "GETDEL" | "GETSET" | "MGET" | "MSET" | "INCR" | "DECR" | "INCRBY" | "DECRBY" | "INCRBYFLOAT" | "APPEND" | "STRLEN" => string_command(mut db, name, a)?,
+        "GET" | "SET" | "SETEX" | "PSETEX" | "SETNX" | "GETDEL" | "GETSET" | "MGET" | "MSET" | "INCR" | "DECR" | "INCRBY" | "DECRBY" | "INCRBYFLOAT" | "APPEND" | "STRLEN" | "DELEX" | "MSETEX" => string_command(mut db, name, a)?,
         "HSET" | "HMSET" | "HSETNX" | "HGET" | "HEXISTS" | "HSTRLEN" | "HMGET" | "HGETALL" | "HKEYS" | "HVALS" | "HLEN" | "HSCAN" | "HDEL" | "HINCRBY" | "HINCRBYFLOAT" => hash_command(mut db, name, a)?,
         "LPUSH" | "RPUSH" | "LPOP" | "RPOP" | "LLEN" | "LRANGE" | "LINDEX" | "LSET" | "LTRIM" | "LREM" | "RPOPLPUSH" | "LMOVE" | "BRPOPLPUSH" | "BLMOVE" | "BLPOP" | "BRPOP" => list_command(mut db, name, a)?,
         "SADD" | "SREM" | "SMEMBERS" | "SCARD" | "SISMEMBER" | "SMISMEMBER" | "SPOP" | "SSCAN" => set_command(mut db, name, a)?,
