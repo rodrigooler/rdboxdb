@@ -1,0 +1,110 @@
+flushall
+set a 1
+copy a b
+get b
+copy a b
+copy a b replace
+copy a a
+copy nope z
+copy a a db 1
+select 1
+get a
+select 0
+hset h f v
+expire h 100
+copy h h2
+ttl h2
+hgetall h2
+move h2 1
+exists h2
+select 1
+hgetall h2
+move a 0
+select 0
+move nope 1
+move a 0
+set only0 1
+swapdb 0 1
+get only0
+hgetall h2
+swapdb 0 1
+get only0
+swapdb 0 99
+flushall
+set k v
+renamenx k k
+set k2 v2
+renamenx k k2
+renamenx k k3
+renamenx nope z
+touch k3 k2 nope
+del k2
+randomkey
+expiretime k3
+expiretime nope
+pexpireat k3 9999999999999
+expiretime k3
+pexpiretime k3
+flushall
+randomkey
+set i 123
+set e hello
+set r aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+object encoding i
+object encoding e
+object encoding r
+rpush l a b
+object encoding l
+hset h a b
+object encoding h
+sadd si 1 2 3
+object encoding si
+sadd ss a b
+object encoding ss
+zadd z 1 a
+object encoding z
+xadd st 1-1 f v
+object encoding st
+object encoding nope
+rpush nums 3 1 2 10
+sort nums
+sort nums desc
+sort nums limit 1 2
+sort nums alpha
+rpush words b a c
+sort words
+sort words alpha
+sort words alpha desc store dst
+lrange dst 0 -1
+mset w_1 30 w_2 20 w_3 10 w_10 1
+sort nums by w_*
+sort nums by w_* get w_* get #
+sort nums by nosort
+sort nums by nosort desc
+hset obj_1 name one rank 3
+hset obj_2 name two rank 2
+hset obj_3 name three rank 1
+sort nums by obj_*->rank get obj_*->name
+sadd set 5 3 4
+sort set
+sort set by nosort store dst2
+lrange dst2 0 -1
+zadd zz 3 1 2 2 1 3
+sort zz
+sort_ro nums
+sort_ro nums store x
+sort e
+sort missing
+sort missing store dst
+exists dst
+eval "local d = redis.call('dump', KEYS[1]); redis.call('restore', KEYS[2], 0, d); return redis.call('type', KEYS[2])" 2 i i2
+get i2
+eval "local d = redis.call('dump', KEYS[1]); redis.call('restore', KEYS[2], 0, d); return redis.call('lrange', KEYS[2], 0, -1)" 2 l l2
+eval "local d = redis.call('dump', KEYS[1]); redis.call('restore', KEYS[2], 0, d); return redis.call('hgetall', KEYS[2])" 2 h h9
+eval "local d = redis.call('dump', KEYS[1]); redis.call('restore', KEYS[2], 0, d); return redis.call('zrange', KEYS[2], 0, -1, 'withscores')" 2 zz z2
+eval "local d = redis.call('dump', KEYS[1]); redis.call('restore', KEYS[2], 100000, d); return redis.call('ttl', KEYS[2])" 2 ss s2
+eval "local d = redis.call('dump', KEYS[1]); redis.call('restore', KEYS[2], 0, d); return redis.call('xrange', KEYS[2], '-', '+')" 2 st st2
+eval "local d = redis.call('dump', KEYS[1]); return redis.call('restore', KEYS[1], 0, d)" 1 i
+dump nope
+restore bad 0 garbage
+restore i 0 garbage

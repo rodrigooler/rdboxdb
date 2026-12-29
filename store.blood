@@ -152,12 +152,13 @@ pub struct Db {
     /// `FUNCTION LOAD`ed libraries: name to source.
     libraries: Map<str, Vec<u8>>
     arity: Map<str, i64>
+    seed: u64
     /// Set by `SHUTDOWN`.
     stop: bool
 }
 
 pub fn Db.new() -> Db {
-    Db { kinds: Map.new(), strs: Map.new(), lists: Map.new(), hashes: Map.new(), sets: Map.new(), zsets: Map.new(), streams: Map.new(), expires: Map.new(), now_ms: 0, dirty: false, pubsub: PubSub.new(), hexp: Map.new(), groups: Map.new(), index: 0, spaces: Map.new(), watchers: Map.new(), broken: Map.new(), password: [], libraries: Map.new(), arity: command_table(), stop: false }
+    Db { kinds: Map.new(), strs: Map.new(), lists: Map.new(), hashes: Map.new(), sets: Map.new(), zsets: Map.new(), streams: Map.new(), expires: Map.new(), now_ms: 0, dirty: false, pubsub: PubSub.new(), hexp: Map.new(), groups: Map.new(), index: 0, spaces: Map.new(), watchers: Map.new(), broken: Map.new(), password: [], libraries: Map.new(), arity: command_table(), stop: false, seed: 2463534242 }
 }
 
 pub fn Db.remove_key(mut db: Db, key: Vec<u8>) -> bool {
@@ -347,4 +348,14 @@ pub fn Db.put_string(mut db: Db, key: Vec<u8>, move value: Vec<u8>) {
     } else {
         db.set_string(key, move value)
     }
+}
+
+/// Xorshift: the random commands only have to look random.
+@overflow(wrap)
+pub fn Db.random(mut db: Db) -> u64 {
+    db.seed ^= db.now_ms
+    db.seed ^= db.seed << 13
+    db.seed ^= db.seed >> 7
+    db.seed ^= db.seed << 17
+    db.seed
 }

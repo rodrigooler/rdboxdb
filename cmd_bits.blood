@@ -1,0 +1,385 @@
+namespace rdbx
+
+const MAX_STRING: u64 = 67_108_864
+
+fn string_of(mut db: Db, key: Vec<u8>) -> Vec<u8> fails { CmdError } {
+    if !db.expect(key, T_STRING)? { return [] }
+    db.strs.get_cloned(key) ?? []
+}
+
+/// The slot of the string at `key`, created empty when missing; the expiry stays.
+fn string_slot(mut db: Db, key: Vec<u8>) -> u64 fails { CmdError } {
+    if !db.expect(key, T_STRING)? { db.set_string(key, []) }
+    db.touch(key)
+    db.dirty = true
+    db.strs.index_of_opt(key) ?? 0
+}
+
+fn grow(mut s: Vec<u8>, len: u64) {
+    while s.len() < len { s.push(0) }
+}
+
+fn bit_at(s: Vec<u8>, at: u64) -> u8 {
+    if at / 8 >= s.len() { return 0 }
+    (s[at / 8] >> (7 - at % 8).to_u8()) & 1
+}
+
+fn set_bit(mut s: Vec<u8>, at: u64, v: u8) {
+    grow(mut s, at / 8 + 1)
+    let mask: u8 = 1 << (7 - at % 8).to_u8()
+    if v == 1 { s[at / 8] = s[at / 8] | mask } else { s[at / 8] = s[at / 8] & (255 - mask) }
+}
+
+fn offset(b: Vec<u8>) -> u64 fails { CmdError } {
+    let bad = CmdError { msg: "ERR bit offset is not an integer or out of range" }
+    let n = try { std.num.parse_u64(text(b))? } catch { _ => fail bad }
+    if n >= MAX_STRING * 8 { fail bad }
+    n
+}
+
+fn overwrite(mut s: Vec<u8>, at: u64, value: Vec<u8>) {
+    grow(mut s, at + value.len())
+    for i in 0..value.len() { s[at + i] = value[i] }
+}
+
+fn count_bits(s: Vec<u8>, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    if a.len() != 2 && a.len() != 4 && a.len() != 5 { fail syntax() }
+    let bits = a.len() == 5 && upper(a[4]) == "BIT"
+    if a.len() == 5 && !bits && upper(a[4]) != "BYTE" { fail syntax() }
+    let unit: u64 = if bits { 1 } else { 8 }
+    let total = s.len() * 8 / unit
+    let span: (u64, u64) = (0, total)
+    if a.len() > 3 {
+        let start = int(a[2])?
+        let stop = int(a[3])?
+        if start < 0 && stop < 0 && start > stop { return .Int(0) }
+        span = slice_bounds(start, std.num.max(stop, 0 - total.to_i64()), total)
+    }
+    let n: i64 = 0
+    for i in span.0 * unit..span.1 * unit { n += bit_at(s, i).to_i64() }
+    .Int(n)
+}
+
+fn find_bit(s: Vec<u8>, exists: bool, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    let want = int(a[2])?
+    if want != 0 && want != 1 { fail CmdError { msg: "ERR The bit argument must be 1 or 0." } }
+    if a.len() > 6 { fail syntax() }
+    let bits = a.len() == 6 && upper(a[5]) == "BIT"
+    if a.len() == 6 && !bits && upper(a[5]) != "BYTE" { fail syntax() }
+    let unit: u64 = if bits { 1 } else { 8 }
+    let total = s.len() * 8 / unit
+    let start: i64 = if a.len() > 3 { int(a[3])? } else { 0 }
+    let stop: i64 = if a.len() > 4 { int(a[4])? } else { 0 - 1 }
+    if !exists { return .Int(if want == 1 { 0 - 1 } else { 0 }) }
+    let span = slice_bounds(start, stop, total)
+    for i in span.0 * unit..span.1 * unit {
+        if bit_at(s, i).to_i64() == want { return .Int(i.to_i64()) }
+    }
+    // A clear bit past the end only counts when no end was asked for.
+    if want == 0 && a.len() < 5 && span.1 > span.0 { return .Int((s.len() * 8).to_i64()) }
+    .Int(0 - 1)
+}
+
+fn bitop(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    let op = upper(a[1])
+    let sources: Vec<Vec<u8>> = []
+    let len: u64 = 0
+    for i in 3..a.len() {
+        let s = string_of(mut db, a[i])?
+        len = std.num.max(len, s.len())
+        sources.push(move s)
+    }
+    if op == "NOT" && sources.len() != 1 { fail CmdError { msg: "ERR BITOP NOT must be called with a single source key." } }
+    let known = op == "AND" || op == "OR" || op == "XOR" || op == "NOT" || op == "DIFF" || op == "DIFF1" || op == "ANDOR" || op == "ONE"
+    if !known { fail syntax() }
+    let needs_two = op == "DIFF" || op == "DIFF1" || op == "ANDOR"
+    if needs_two && sources.len() < 2 { fail CmdError { msg: "ERR BITOP $op must be called with at least two source keys." } }
+    let out: Vec<u8> = []
+    for i in 0..len {
+        let first: u8 = if i < sources[0].len() { sources[0][i] } else { 0 }
+        let acc = first
+        let any: u8 = 0
+        let twice: u8 = 0
+        let odd = first
+        let once = first
+        for k in 1..sources.len() {
+            let b: u8 = if i < sources[k].len() { sources[k][i] } else { 0 }
+            acc = acc & b
+            any = any | b
+            odd = odd ^ b
+            twice = twice | (once & b)
+            once = once | b
+        }
+        let v: u8 = if op == "AND" { acc }
+            else if op == "OR" { first | any }
+            else if op == "XOR" { odd }
+            else if op == "NOT" { 255 - first }
+            else if op == "DIFF" { first & (255 - any) }
+            else if op == "DIFF1" { any & (255 - first) }
+            else if op == "ANDOR" { first & any }
+            else { once & (255 - twice) }
+        out.push(v)
+    }
+    if len == 0 { let _ = db.remove_key(a[2]) } else { db.set_string(a[2], move out) }
+    .Int(len.to_i64())
+}
+
+struct Field { signed: bool, width: u64 }
+
+fn field_type(b: Vec<u8>) -> Field fails { CmdError } {
+    let bad = CmdError { msg: "ERR Invalid bitfield type. Use something like i16 u8. Note that u64 is not supported but i64 is." }
+    if b.len() < 2 { fail bad }
+    let signed = b[0] == 105
+    if !signed && b[0] != 117 { fail bad }
+    let width = try { std.num.parse_u64(text(b.view_of()[1..]))? } catch { _ => fail bad }
+    if width < 1 || width > 64 || (!signed && width > 63) { fail bad }
+    Field { signed, width }
+}
+
+@overflow(wrap)
+fn read_field(s: Vec<u8>, at: u64, f: Field) -> i64 {
+    let v: u64 = 0
+    for i in 0..f.width { v = (v << 1) | bit_at(s, at + i).to_u64() }
+    if f.signed && f.width < 64 && (v >> (f.width - 1)) == 1 { v = v | (std.u64.MAX << f.width) }
+    v.to_i64()
+}
+
+fn write_field(mut s: Vec<u8>, at: u64, f: Field, v: i64) {
+    for i in 0..f.width {
+        let shift = f.width - 1 - i
+        set_bit(mut s, at + i, if (v >> shift.to_i64()) & 1 != 0 { 1 } else { 0 })
+    }
+}
+
+/// `value + by` in `f`, or `None` when it overflows and the mode is `FAIL`.
+@overflow(wrap)
+fn bounded(value: i64, by: i64, f: Field, mode: str) -> Option<i64> {
+    let max: i64 = if !f.signed { ((1 << f.width.to_i64()) - 1) } else if f.width == 64 { std.i64.MAX } else { (1 << (f.width.to_i64() - 1)) - 1 }
+    let min: i64 = if !f.signed { 0 } else { 0 - max - 1 }
+    // A negative value written to an unsigned field is a huge unsigned one.
+    let negative = !f.signed && value < 0
+    let up = negative || value > max || (by > 0 && value > max - by)
+    let down = !negative && (value < min || (by < 0 && value < min - by))
+    let sum = value + by
+    if !up && !down { return Option<i64>.Some(sum) }
+    if mode == "SAT" { return Option<i64>.Some(if up { max } else { min }) }
+    if mode == "FAIL" { return .None }
+    if f.width == 64 { return Option<i64>.Some(sum) }
+    let low = sum & ((1 << f.width.to_i64()) - 1)
+    Option<i64>.Some(if f.signed && low > max { low - (1 << f.width.to_i64()) } else { low })
+}
+
+fn bitfield(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    let out: Vec<Reply> = []
+    let mode = "WRAP"
+    let _ = db.expect(a[1], T_STRING)?
+    loop (i: u64 = 2) {
+        if i >= a.len() { break }
+        let op = upper(a[i])
+        if op == "OVERFLOW" && i + 1 < a.len() {
+            mode = upper(a[i + 1])
+            if mode != "WRAP" && mode != "SAT" && mode != "FAIL" { fail CmdError { msg: "ERR Invalid OVERFLOW type specified" } }
+            if name == "BITFIELD_RO" { fail CmdError { msg: "ERR BITFIELD_RO only supports the GET subcommand" } }
+            continue(i + 2)
+        }
+        let need_args: u64 = if op == "GET" { 2 } else if op == "SET" || op == "INCRBY" { 3 } else { fail syntax() }
+        if i + need_args >= a.len() { fail syntax() }
+        if name == "BITFIELD_RO" && op != "GET" { fail CmdError { msg: "ERR BITFIELD_RO only supports the GET subcommand" } }
+        let f = field_type(a[i + 1])?
+        let spec = a[i + 2].clone()
+        let at = if spec.len() > 0 && spec[0] == 35 { offset(spec.view_of()[1..].to_vec())? * f.width } else { offset(spec)? }
+        if op == "GET" {
+            out.push(.Int(read_field(string_of(mut db, a[1])?, at, f)))
+        } else {
+            let arg = int(a[i + 3])?
+            let slot = string_slot(mut db, a[1])?
+            let all = db.strs.values_view_mut()
+            grow(mut all[slot], (at + f.width + 7) / 8)
+            let old = read_field(all[slot], at, f)
+            let next = if op == "SET" { bounded(arg, 0, f, mode) } else { bounded(old, arg, f, mode) }
+            if next is .Some(v) {
+                write_field(mut all[slot], at, f, v)
+                out.push(.Int(if op == "SET" { old } else { v }))
+            } else {
+                out.push(.Nil)
+            }
+        }
+        continue(i + need_args + 1)
+    }
+    .Array(out)
+}
+
+struct Run { a: u64, b: u64, len: u64 }
+
+fn lcs(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    let want_len = false
+    let want_idx = false
+    let with_len = false
+    let min: i64 = 0
+    loop (i: u64 = 3) {
+        if i >= a.len() { break }
+        let opt = upper(a[i])
+        if opt == "LEN" { want_len = true; continue(i + 1) }
+        if opt == "IDX" { want_idx = true; continue(i + 1) }
+        if opt == "WITHMATCHLEN" { with_len = true; continue(i + 1) }
+        if opt == "MINMATCHLEN" && i + 1 < a.len() {
+            min = int(a[i + 1])?
+            continue(i + 2)
+        }
+        fail syntax()
+    }
+    if want_len && want_idx { fail CmdError { msg: "ERR If you want both the length and indexes, please just use IDX." } }
+    let x = string_of(mut db, a[1])?
+    let y = string_of(mut db, a[2])?
+    let w = y.len() + 1
+    if (x.len() + 1) * w > 16_000_000 { fail CmdError { msg: "ERR LCS input is too large for rdboxdb" } }
+    let t: Vec<u64> = Vec.filled((x.len() + 1) * w, 0)
+    for i in 1..=x.len() {
+        for j in 1..=y.len() {
+            t[i * w + j] = if x[i - 1] == y[j - 1] { t[(i - 1) * w + j - 1] + 1 } else { std.num.max(t[(i - 1) * w + j], t[i * w + j - 1]) }
+        }
+    }
+    let total = t[x.len() * w + y.len()]
+    if want_len { return .Int(total.to_i64()) }
+    let found: Vec<u8> = []
+    let runs: Vec<Run> = []
+    let open = false
+    let cur = Run { a: 0, b: 0, len: 0 }
+    loop (i: u64 = x.len(), j: u64 = y.len()) {
+        if i == 0 || j == 0 { break }
+        if x[i - 1] == y[j - 1] {
+            found.push(x[i - 1])
+            if open && cur.a == i && cur.b == j {
+                cur.a = i - 1
+                cur.b = j - 1
+                cur.len += 1
+            } else {
+                if open { runs.push(Run { a: cur.a, b: cur.b, len: cur.len }) }
+                cur = Run { a: i - 1, b: j - 1, len: 1 }
+                open = true
+            }
+            continue(i - 1, j - 1)
+        }
+        if t[(i - 1) * w + j] > t[i * w + j - 1] { continue(i - 1, j) }
+        continue(i, j - 1)
+    }
+    if open { runs.push(Run { a: cur.a, b: cur.b, len: cur.len }) }
+    if !want_idx {
+        let s: Vec<u8> = []
+        for i in 0..found.len() { s.push(found[found.len() - 1 - i]) }
+        return .Bulk(s)
+    }
+    let matches: Vec<Reply> = []
+    for r in runs {
+        if r.len.to_i64() < min { continue }
+        let one: Vec<Reply> = []
+        for from in pair_of(r.a, r.b) {
+            let range: Vec<Reply> = []
+            range.push(.Int(from.to_i64()))
+            range.push(.Int((from + r.len - 1).to_i64()))
+            one.push(.Array(range))
+        }
+        if with_len { one.push(.Int(r.len.to_i64())) }
+        matches.push(.Array(one))
+    }
+    let out: Vec<Reply> = []
+    out.push(bulk(bytes("matches")))
+    out.push(.Array(matches))
+    out.push(bulk(bytes("len")))
+    out.push(.Int(total.to_i64()))
+    .Map(out)
+}
+
+fn pair_of(a: u64, b: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    out.push(a)
+    out.push(b)
+    out
+}
+
+/// Bitmaps and the string commands that work on byte ranges.
+pub fn bits_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    match name {
+        "SETBIT" => {
+            let at = offset(a[2])?
+            let v = try { int(a[3])? } catch { _ => 2 }
+            if v != 0 && v != 1 { fail CmdError { msg: "ERR bit is not an integer or out of range" } }
+            let slot = string_slot(mut db, a[1])?
+            let all = db.strs.values_view_mut()
+            let old = bit_at(all[slot], at)
+            set_bit(mut all[slot], at, v.to_u8())
+            .Int(old.to_i64())
+        }
+        "GETBIT" => {
+            let at = offset(a[2])?
+            .Int(bit_at(string_of(mut db, a[1])?, at).to_i64())
+        }
+        "BITCOUNT" => count_bits(string_of(mut db, a[1])?, a)?,
+        "BITPOS" => {
+            let exists = db.expect(a[1], T_STRING)?
+            find_bit(string_of(mut db, a[1])?, exists, a)?
+        }
+        "BITOP" => bitop(mut db, a)?,
+        "BITFIELD" | "BITFIELD_RO" => bitfield(mut db, name, a)?,
+        "GETRANGE" | "SUBSTR" => {
+            let start = int(a[2])?
+            let stop = int(a[3])?
+            let s = string_of(mut db, a[1])?
+            if start < 0 && stop < 0 && start > stop { return .Bulk([]) }
+            let span = slice_bounds(start, std.num.max(stop, 0 - s.len().to_i64()), s.len())
+            .Bulk(s.view_of()[span.0..span.1].to_vec())
+        }
+        "SETRANGE" => {
+            let at = int(a[2])?
+            if at < 0 { fail CmdError { msg: "ERR offset is out of range" } }
+            let cur = string_of(mut db, a[1])?
+            if a[3].len() == 0 { return .Int(cur.len().to_i64()) }
+            if at.to_u64() + a[3].len() > MAX_STRING { fail CmdError { msg: "ERR string exceeds maximum allowed size (proto-max-bulk-len)" } }
+            let slot = string_slot(mut db, a[1])?
+            let all = db.strs.values_view_mut()
+            overwrite(mut all[slot], at.to_u64(), a[3])
+            .Int(all[slot].len().to_i64())
+        }
+        "MSETNX" => {
+            if a.len() % 2 != 1 { fail wrong_args("msetnx") }
+            loop (i: u64 = 1) {
+                if i >= a.len() { break }
+                if db.kind(a[i]) != T_NONE { return .Int(0) }
+                continue(i + 2)
+            }
+            loop (i: u64 = 1) {
+                if i >= a.len() { break }
+                db.set_string(a[i], a[i + 1].clone())
+                continue(i + 2)
+            }
+            .Int(1)
+        }
+        "GETEX" => {
+            let persist = a.len() == 3 && upper(a[2]) == "PERSIST"
+            let at: i64 = 0
+            if !persist && a.len() > 2 {
+                if a.len() != 4 { fail syntax() }
+                let opt = upper(a[2])
+                let n = int(a[3])?
+                if n <= 0 { fail CmdError { msg: "ERR invalid expire time in 'getex' command" } }
+                let now = db.now_ms.to_i64()
+                at = if opt == "EX" { now + n * 1000 } else if opt == "PX" { now + n } else if opt == "EXAT" { n * 1000 } else if opt == "PXAT" { n } else { fail syntax() }
+            }
+            if !db.expect(a[1], T_STRING)? { return .Nil }
+            let value = string_of(mut db, a[1])?
+            if persist {
+                let _ = db.expires.remove(a[1])
+            } else if at != 0 {
+                if at <= db.now_ms.to_i64() {
+                    let _ = db.remove_key(a[1])
+                } else {
+                    let _ = db.expires.remove(a[1])
+                    db.expires.insert(a[1].clone(), at.to_u64())
+                }
+            }
+            .Bulk(value)
+        }
+        "LCS" => lcs(mut db, a)?,
+        _ => fail missing(name),
+    }
+}

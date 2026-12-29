@@ -24,6 +24,8 @@ fn route(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     match name {
         "PING" | "ECHO" | "SELECT" | "INFO" | "TIME" | "CONFIG" | "COMMAND" | "WAIT" | "ROLE" | "REPLICAOF" | "SLAVEOF" | "FAILOVER" | "CLUSTER" | "READONLY" | "READWRITE" | "ASKING" | "DEBUG" | "SHUTDOWN" | "ACL" => server_command(mut db, name, a)?,
         "PUBLISH" | "SPUBLISH" | "PUBSUB" => pubsub_command(mut db, name, a)?,
+        "SETBIT" | "GETBIT" | "BITCOUNT" | "BITPOS" | "BITOP" | "BITFIELD" | "BITFIELD_RO" | "GETRANGE" | "SUBSTR" | "SETRANGE" | "MSETNX" | "GETEX" | "LCS" => bits_command(mut db, name, a)?,
+        "COPY" | "MOVE" | "SWAPDB" | "RENAMENX" | "RANDOMKEY" | "TOUCH" | "EXPIRETIME" | "PEXPIRETIME" | "OBJECT" | "SORT" | "SORT_RO" | "DUMP" | "RESTORE" => generic_command(mut db, name, a)?,
         "DEL" | "UNLINK" | "EXISTS" | "TYPE" | "EXPIRE" | "PEXPIRE" | "EXPIREAT" | "PEXPIREAT" | "TTL" | "PTTL" | "PERSIST" | "KEYS" | "SCAN" | "DBSIZE" | "FLUSHALL" | "FLUSHDB" | "RENAME" => keys_command(mut db, name, a)?,
         "GET" | "SET" | "SETEX" | "PSETEX" | "SETNX" | "GETDEL" | "GETSET" | "MGET" | "MSET" | "INCR" | "DECR" | "INCRBY" | "DECRBY" | "INCRBYFLOAT" | "APPEND" | "STRLEN" => string_command(mut db, name, a)?,
         "HSET" | "HMSET" | "HSETNX" | "HGET" | "HEXISTS" | "HSTRLEN" | "HMGET" | "HGETALL" | "HKEYS" | "HVALS" | "HLEN" | "HSCAN" | "HDEL" | "HINCRBY" | "HINCRBYFLOAT" => hash_command(mut db, name, a)?,

@@ -1,0 +1,88 @@
+flushall
+setbit b 7 1
+setbit b 100 1
+getbit b 7
+getbit b 8
+getbit nope 3
+bitcount b
+bitcount b 0 0
+bitcount b 1 -1
+bitcount b 0 7 bit
+bitcount b -3 -1
+bitcount b -1 -3
+bitcount nope
+bitpos b 1
+bitpos b 0
+bitpos b 1 1
+bitpos b 1 9 -1 bit
+bitpos nope 1
+bitpos nope 0
+set ff "\xff\xff"
+bitpos ff 0
+bitpos ff 0 0 -1
+setbit b -1 1
+setbit b 3 2
+set x1 foobar
+set x2 abcdef
+bitop and d1 x1 x2
+get d1
+bitop or d2 x1 x2
+get d2
+bitop xor d3 x1 x2 nope
+strlen d3
+bitop not d4 x1
+bitcount d4
+bitop diff d5 x1 x2
+bitcount d5
+bitop diff1 d6 x1 x2
+bitcount d6
+bitop andor d7 x1 x2 x1
+get d7
+bitop one d8 x1 x2 ff
+bitcount d8
+bitop not d x1 x2
+bitop and d nope
+exists d
+bitfield bf set i8 0 100 get i8 0 incrby i8 0 100
+bitfield bf overflow sat incrby i8 0 100 overflow fail incrby i8 0 100 get u4 0
+bitfield bf set u8 #1 300 get u8 #1
+bitfield bf overflow sat set u8 #2 -5 get u8 #2
+bitfield bf set i64 64 -1 get i64 64 incrby i64 64 5
+bitfield bf set u63 128 9 get u63 128
+bitfield bf overflow wrap incrby u2 200 1 incrby u2 200 1 incrby u2 200 1 incrby u2 200 1
+bitfield bf overflow sat incrby i4 300 -100
+bitfield_ro bf get i8 0
+bitfield_ro bf set i8 0 1
+bitfield bf get u64 0
+bitfield nokey get u8 0
+set s "Hello World"
+getrange s 0 4
+getrange s -5 -1
+getrange s 5 100
+getrange s 100 200
+getrange s -100 2
+substr s 0 1
+setrange s 6 Redis
+get s
+setrange pad 5 x
+get pad
+setrange nope 5 ""
+exists nope
+msetnx n1 a n2 b
+msetnx n2 c n3 d
+mget n1 n2 n3
+getex s ex 100
+ttl s
+getex s persist
+ttl s
+getex s
+getex nope
+getex s ex 0
+getex s pxat 1
+exists s
+set l1 ohmytext
+set l2 mynewtext
+lcs l1 l2
+lcs l1 l2 len
+lcs l1 l2 idx
+lcs l1 l2 idx minmatchlen 4 withmatchlen

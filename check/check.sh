@@ -35,7 +35,7 @@ normalize() {
     # Stream ids carry the clock. Real Redis has no order for KEYS, SMEMBERS, big hashes
     # (HGETALL) or the JSON a Lua script re-encodes, so those are compared sorted.
     # Unknown commands: rdboxdb upper-cases the name and says it is not implemented.
-    LC_ALL=C sed -E -e 's/[0-9]{13}-[0-9]+/ID/g' -e 's/ \(not implemented by rdboxdb\)$//' \
+    LC_ALL=C sed -E -e 's/[0-9]{13}-[0-9]+/ID/g' -e 's/ \(not implemented by rdboxdb\)$//' -e 's/ script: [0-9a-f]{40}, on @user_script:[0-9]+\.$//' \
         -e "/^ERR unknown command/y/ABCDEFGHIJKLMNOPQRSTUVWXYZ/abcdefghijklmnopqrstuvwxyz/" | LC_ALL=C awk '
         function canon(line,    n, p, i, j, v, out) {
             if (line !~ /^\{/) return line

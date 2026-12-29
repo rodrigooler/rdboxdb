@@ -1,0 +1,198 @@
+namespace rdbx
+
+/// `DUMP`/`RESTORE` payloads are rdboxdb's own, not Redis's RDB format.
+const MAGIC: str = "RDBX1"
+
+fn put(mut out: Vec<u8>, b: [u8]) {
+    let n = b.len()
+    for shift in 0..4 { out.push((n >> (shift * 8) & 255).to_u8()) }
+    for c in b { out.push(c) }
+}
+
+fn put_n(mut out: Vec<u8>, n: u64) { put(mut out, bytes("$n")) }
+
+pub fn dump(item: Item) -> Vec<u8> {
+    let out = bytes(MAGIC)
+    put_n(mut out, item.kind.to_u64())
+    if item.kind == T_STRING { put(mut out, item.str_value) }
+    if item.kind == T_LIST {
+        put_n(mut out, item.list.len())
+        for i in 0..item.list.len() { if item.list.get(i) is .Some(v) { put(mut out, v.to_owned()) } }
+    }
+    if item.kind == T_HASH {
+        put_n(mut out, item.hash.len())
+        let names = item.hash.keys_view()
+        let values = item.hash.values_view()
+        for i in 0..names.len() {
+            put(mut out, names[i])
+            put(mut out, values[i])
+            put_n(mut out, item.hexp.lookup(names[i]) ?? 0)
+        }
+    }
+    if item.kind == T_SET {
+        put_n(mut out, item.set.len())
+        for m in item.set.keys_view() { put(mut out, m) }
+    }
+    if item.kind == T_ZSET {
+        put_n(mut out, item.zset.len())
+        for it in item.zset.range(0, item.zset.len()) {
+            put(mut out, it.member)
+            put(mut out, bytes(number(it.score)))
+        }
+    }
+    if item.kind == T_STREAM {
+        let s = item.stream.clone()
+        put_n(mut out, s.last_ms)
+        put_n(mut out, s.last_seq)
+        put_n(mut out, s.added)
+        put_n(mut out, s.deleted_ms)
+        put_n(mut out, s.deleted_seq)
+        put_n(mut out, s.entries.len())
+        for i in 0..s.entries.len() {
+            if s.entries.get(i) is .Some(e) {
+                let entry = e.to_owned()
+                put_n(mut out, entry.ms)
+                put_n(mut out, entry.seq)
+                put_n(mut out, entry.fields.len())
+                for f in entry.fields { put(mut out, f) }
+            }
+        }
+        put_n(mut out, item.groups.len())
+        let names = item.groups.keys_view()
+        let groups = item.groups.values_view()
+        for i in 0..names.len() {
+            put(mut out, names[i])
+            put_group(mut out, groups[i])
+        }
+    }
+    out
+}
+
+fn put_group(mut out: Vec<u8>, g: Group) {
+    put_n(mut out, g.last_ms)
+    put_n(mut out, g.last_seq)
+    put(mut out, bytes("${g.read}"))
+    put_n(mut out, g.consumers.len())
+    for c in g.consumers.keys_view() { put(mut out, c) }
+    put_n(mut out, g.pel.len())
+    for p in g.pel {
+        put_n(mut out, p.ms)
+        put_n(mut out, p.seq)
+        put(mut out, p.consumer)
+        put_n(mut out, p.at)
+        put_n(mut out, p.count)
+    }
+}
+
+struct Reader {
+    data: Vec<u8>
+    at: u64
+}
+
+fn bad() -> CmdError { CmdError { msg: "ERR DUMP payload version or checksum are wrong" } }
+
+fn get(mut r: Reader) -> Vec<u8> fails { CmdError } {
+    if r.at + 4 > r.data.len() { fail bad() }
+    let n: u64 = 0
+    for i in 0..4 { n = n | (r.data[r.at + i].to_u64() << (i * 8)) }
+    r.at += 4
+    if r.at + n > r.data.len() { fail bad() }
+    let out = r.data.view_of()[r.at..r.at + n].to_vec()
+    r.at += n
+    out
+}
+
+fn get_n(mut r: Reader) -> u64 fails { CmdError } {
+    let b = get(mut r)?
+    try { std.num.parse_u64(text(b))? } catch { _ => fail bad() }
+}
+
+fn get_group(mut r: Reader) -> Group fails { CmdError } {
+    let last_ms = get_n(mut r)?
+    let last_seq = get_n(mut r)?
+    let read = int(get(mut r)?)?
+    let consumers: Map<Vec<u8>, Consumer> = Map.new()
+    for _ in 0..get_n(mut r)? { consumers.insert(get(mut r)?, Consumer { seen: 0, active: .None }) }
+    let pel: Vec<Pending> = []
+    for _ in 0..get_n(mut r)? {
+        let ms = get_n(mut r)?
+        let seq = get_n(mut r)?
+        let consumer = get(mut r)?
+        let at = get_n(mut r)?
+        let count = get_n(mut r)?
+        pel.push(Pending { ms, seq, consumer, at, count })
+    }
+    Group { last_ms, last_seq, read, pel, consumers }
+}
+
+fn load(data: Vec<u8>) -> Item fails { CmdError } {
+    let magic = bytes(MAGIC)
+    if data.len() < magic.len() || data.view_of()[0..magic.len()].to_vec() != magic { fail bad() }
+    let r = Reader { data: data.clone(), at: magic.len() }
+    let kind = get_n(mut r)?.to_u8()
+    if kind < T_STRING || kind > T_STREAM { fail bad() }
+    let item = Item.new(kind)
+    if kind == T_STRING { item.str_value = get(mut r)? }
+    if kind == T_LIST {
+        for _ in 0..get_n(mut r)? { item.list.push_back(get(mut r)?) }
+    }
+    if kind == T_HASH {
+        for _ in 0..get_n(mut r)? {
+            let f = get(mut r)?
+            let v = get(mut r)?
+            let at = get_n(mut r)?
+            if at != 0 { item.hexp.insert(f.clone(), at) }
+            item.hash.insert(f, v)
+        }
+    }
+    if kind == T_SET {
+        for _ in 0..get_n(mut r)? { let _ = item.set.put(get(mut r)?, true) }
+    }
+    if kind == T_ZSET {
+        for _ in 0..get_n(mut r)? {
+            let m = get(mut r)?
+            let score = float(get(mut r)?)?
+            item.zset.put(m, score)
+        }
+    }
+    if kind == T_STREAM {
+        item.stream.last_ms = get_n(mut r)?
+        item.stream.last_seq = get_n(mut r)?
+        item.stream.added = get_n(mut r)?
+        item.stream.deleted_ms = get_n(mut r)?
+        item.stream.deleted_seq = get_n(mut r)?
+        for _ in 0..get_n(mut r)? {
+            let ms = get_n(mut r)?
+            let seq = get_n(mut r)?
+            let fields: Vec<Vec<u8>> = []
+            for _ in 0..get_n(mut r)? { fields.push(get(mut r)?) }
+            item.stream.entries.push_back(StreamEntry { ms, seq, fields })
+        }
+        for _ in 0..get_n(mut r)? {
+            let name = get(mut r)?
+            item.groups.insert(name, get_group(mut r)?)
+        }
+    }
+    if r.at != data.len() { fail bad() }
+    item
+}
+
+pub fn restore(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    let replace = false
+    let absolute = false
+    loop (i: u64 = 4) {
+        if i >= a.len() { break }
+        let opt = upper(a[i])
+        if opt == "REPLACE" { replace = true; continue(i + 1) }
+        if opt == "ABSTTL" { absolute = true; continue(i + 1) }
+        if (opt == "IDLETIME" || opt == "FREQ") && i + 1 < a.len() { continue(i + 2) }
+        fail syntax()
+    }
+    if !replace && db.kind(a[1]) != T_NONE { fail CmdError { msg: "BUSYKEY Target key name already exists." } }
+    let ttl = int(a[2])?
+    if ttl < 0 { fail CmdError { msg: "ERR Invalid TTL value, must be >= 0" } }
+    let item = load(a[3])?
+    if ttl > 0 { item.expires = Option<u64>.Some(if absolute { ttl.to_u64() } else { db.now_ms + ttl.to_u64() }) }
+    db.place(a[1], move item)
+    ok()
+}
