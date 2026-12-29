@@ -1,0 +1,118 @@
+namespace rdbx
+
+pub fn text(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
+
+pub fn upper(b: [u8]) -> str {
+    let out: Vec<u8> = Vec.with_capacity(b.len())
+    for c in b {
+        let lo: u8 = 'a'
+        let hi: u8 = 'z'
+        let gap: u8 = 'a' - 'A'
+        if c >= lo && c <= hi { out.push(c - gap) } else { out.push(c) }
+    }
+    text(out)
+}
+
+pub fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+pub fn concat(a: [u8], b: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(a.len() + b.len())
+    for c in a { out.push(c) }
+    for c in b { out.push(c) }
+    out
+}
+
+pub fn not_int() -> CmdError { CmdError { msg: "ERR value is not an integer or out of range" } }
+
+pub fn syntax() -> CmdError { CmdError { msg: "ERR syntax error" } }
+
+pub fn int(b: [u8]) -> i64 fails { CmdError } {
+    try { std.num.parse_i64(text(b))? } catch { _ => fail not_int() }
+}
+
+pub fn float(b: [u8]) -> f64 fails { CmdError } {
+    let s = upper(b)
+    if s == "+INF" || s == "INF" { return std.f64.INFINITY }
+    if s == "-INF" { return std.f64.NEG_INFINITY }
+    try { std.num.parse_f64(text(b))? } catch { _ => fail CmdError { msg: "ERR value is not a valid float" } }
+}
+
+/// A number as Redis and Lua print it: integers without a fraction, `inf` for infinities.
+pub fn number(x: f64) -> str {
+    if x == std.f64.INFINITY { return "inf" }
+    if x == std.f64.NEG_INFINITY { return "-inf" }
+    if x != x { return "nan" }
+    let lim: f64 = 1.0e17
+    if x > 0.0 - lim && x < lim {
+        let n = x.to_i64()
+        if n.to_f64() == x { return "$n" }
+    }
+    "$x"
+}
+
+/// `%.14g`, what Lua's `tostring` and `cjson` use.
+pub fn number14(x: f64) -> str {
+    if x != x || x == std.f64.INFINITY || x == std.f64.NEG_INFINITY || x == 0.0 { return number(x) }
+    let mag = if x < 0.0 { 0.0 - x } else { x }
+    let ten: f64 = 10.0
+    let low: f64 = 1.0e13
+    let high: f64 = 1.0e14
+    let scaled = loop (m: f64 = mag, scale: f64 = 1.0) {
+        if m < low { continue(m * ten, scale * ten) }
+        if m >= high { continue(m / ten, scale / ten) }
+        break (m, scale)
+    }
+    let half: f64 = 0.5
+    let rounded = (scaled.0 + half).to_i64().to_f64() / scaled.1
+    number(if x < 0.0 { 0.0 - rounded } else { rounded })
+}
+
+pub fn bulk(b: [u8]) -> Reply { .Bulk(b.to_vec()) }
+
+pub fn bulks(items: Vec<Vec<u8>>) -> Reply {
+    let out: Vec<Reply> = []
+    for it in items { out.push(.Bulk(it.clone())) }
+    .Array(out)
+}
+
+pub fn ok() -> Reply { .Status("OK") }
+
+/// Redis `KEYS`/`SCAN MATCH` globbing.
+pub fn glob(p: [u8], s: [u8]) -> bool {
+    if p.len() == 0 { return s.len() == 0 }
+    let star: u8 = '*'
+    let any: u8 = '?'
+    let esc: u8 = '\\'
+    let open: u8 = '['
+    let close: u8 = ']'
+    let c = p[0]
+    if c == star {
+        for i in 0..=s.len() {
+            if glob(p[1..], s[i..]) { return true }
+        }
+        return false
+    }
+    if s.len() == 0 { return false }
+    if c == any { return glob(p[1..], s[1..]) }
+    if c == open {
+        let caret: u8 = '^'
+        let dash: u8 = '-'
+        let negate = p.len() > 1 && p[1] == caret
+        let found = false
+        let start: u64 = if negate { 2 } else { 1 }
+        let at = loop (i: u64 = start) {
+            if i >= p.len() || p[i] == close { break i }
+            if i + 2 < p.len() && p[i + 1] == dash && p[i + 2] != close {
+                if s[0] >= p[i] && s[0] <= p[i + 2] { found = true }
+                continue(i + 3)
+            }
+            if p[i] == s[0] { found = true }
+            continue(i + 1)
+        }
+        if found == negate { return false }
+        let rest = if at < p.len() { at + 1 } else { at }
+        return glob(p[rest..], s[1..])
+    }
+    let lit = if c == esc && p.len() > 1 { 1 } else { 0 }
+    p[lit] == s[0] && glob(p[lit + 1..], s[1..])
+}

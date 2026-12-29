@@ -1,0 +1,157 @@
+namespace rdbx
+
+/// A reply before RESP encoding; also what `redis.call` converts into Lua values.
+pub enum Reply {
+    Status(str)
+    Error(str)
+    Int(i64)
+    Bulk(Vec<u8>)
+    Nil
+    NilArray
+    Array(Vec<Reply>)
+    /// The command would block: milliseconds to wait, 0 is forever.
+    Block(u64)
+}
+
+/// A command refused with a Redis error line.
+pub struct CmdError { msg: str }
+
+pub const T_NONE: u8 = 0
+pub const T_STRING: u8 = 1
+pub const T_LIST: u8 = 2
+pub const T_HASH: u8 = 3
+pub const T_SET: u8 = 4
+pub const T_ZSET: u8 = 5
+pub const T_STREAM: u8 = 6
+
+pub struct ZItem {
+    score: f64
+    member: Vec<u8>
+}
+
+/// `order` is kept sorted by score, then member bytes.
+pub struct ZSet {
+    scores: Map<Vec<u8>, f64>
+    order: Vec<ZItem>
+}
+
+pub struct StreamEntry {
+    ms: u64
+    seq: u64
+    fields: Vec<Vec<u8>>
+}
+
+pub struct Stream {
+    entries: Vec<StreamEntry>
+    last_ms: u64
+    last_seq: u64
+}
+
+/// One map per value type, because a `match` binding cannot be changed in place; `kinds` says which one owns a key.
+// shortcut: unseeded maps and O(n) list/zset edits, fine for a local test server; switch to trees if tests get large.
+pub struct Db {
+    kinds: Map<Vec<u8>, u8>
+    strs: Map<Vec<u8>, Vec<u8>>
+    lists: Map<Vec<u8>, Vec<Vec<u8>>>
+    hashes: Map<Vec<u8>, Map<Vec<u8>, Vec<u8>>>
+    sets: Map<Vec<u8>, Map<Vec<u8>, bool>>
+    zsets: Map<Vec<u8>, ZSet>
+    streams: Map<Vec<u8>, Stream>
+    /// Wall-clock milliseconds at which a key dies.
+    expires: Map<Vec<u8>, u64>
+    now_ms: u64
+    /// Set by any write, so blocked clients are retried.
+    dirty: bool
+}
+
+pub fn Db.new() -> Db {
+    Db { kinds: Map.new(), strs: Map.new(), lists: Map.new(), hashes: Map.new(), sets: Map.new(), zsets: Map.new(), streams: Map.new(), expires: Map.new(), now_ms: 0, dirty: false }
+}
+
+pub fn Db.remove_key(mut db: Db, key: Vec<u8>) -> bool {
+    if db.kinds.remove(key) is .Some(kind) {
+        if kind == T_STRING { let _ = db.strs.remove(key) }
+        if kind == T_LIST { let _ = db.lists.remove(key) }
+        if kind == T_HASH { let _ = db.hashes.remove(key) }
+        if kind == T_SET { let _ = db.sets.remove(key) }
+        if kind == T_ZSET { let _ = db.zsets.remove(key) }
+        if kind == T_STREAM { let _ = db.streams.remove(key) }
+        let _ = db.expires.remove(key)
+        db.dirty = true
+        true
+    } else {
+        false
+    }
+}
+
+/// The type at `key`, dropping it first when its time has passed.
+pub fn Db.kind(mut db: Db, key: Vec<u8>) -> u8 {
+    if db.expires.lookup(key) is .Some(at) && at <= db.now_ms {
+        let _ = db.remove_key(key)
+        return T_NONE
+    }
+    db.kinds.lookup(key) ?? T_NONE
+}
+
+/// The type at `key` when it is missing or `want`; anything else is WRONGTYPE.
+pub fn Db.expect(mut db: Db, key: Vec<u8>, want: u8) -> bool fails { CmdError } {
+    let kind = db.kind(key)
+    if kind == T_NONE { return false }
+    if kind != want {
+        fail CmdError { msg: "WRONGTYPE Operation against a key holding the wrong kind of value" }
+    }
+    true
+}
+
+/// Creates the container at `key` when missing and returns its slot in that type's map.
+pub fn Db.open(mut db: Db, key: Vec<u8>, want: u8) -> u64 fails { CmdError } {
+    if !db.expect(key, want)? {
+        db.kinds.insert(key.clone(), want)
+        if want == T_LIST { db.lists.insert(key.clone(), []) }
+        if want == T_HASH { db.hashes.insert(key.clone(), Map.new()) }
+        if want == T_SET { db.sets.insert(key.clone(), Map.new()) }
+        if want == T_ZSET { db.zsets.insert(key.clone(), ZSet { scores: Map.new(), order: [] }) }
+        if want == T_STREAM { db.streams.insert(key.clone(), Stream { entries: [], last_ms: 0, last_seq: 0 }) }
+    }
+    db.dirty = true
+    if want == T_LIST { return db.lists.index_of_opt(key) ?? 0 }
+    if want == T_HASH { return db.hashes.index_of_opt(key) ?? 0 }
+    if want == T_SET { return db.sets.index_of_opt(key) ?? 0 }
+    if want == T_ZSET { return db.zsets.index_of_opt(key) ?? 0 }
+    db.streams.index_of_opt(key) ?? 0
+}
+
+/// Redis deletes a container that becomes empty (streams stay).
+pub fn Db.drop_if_empty(mut db: Db, key: Vec<u8>) {
+    let kind = db.kinds.lookup(key) ?? T_NONE
+    let empty = if kind == T_LIST {
+        if db.lists.get_view(key) is .Some(v) { v.len() == 0 } else { false }
+    } else if kind == T_HASH {
+        if db.hashes.get_view(key) is .Some(v) { v.len() == 0 } else { false }
+    } else if kind == T_SET {
+        if db.sets.get_view(key) is .Some(v) { v.len() == 0 } else { false }
+    } else if kind == T_ZSET {
+        if db.zsets.get_view(key) is .Some(v) { v.order.len() == 0 } else { false }
+    } else {
+        false
+    }
+    if empty { let _ = db.remove_key(key) }
+}
+
+pub fn Db.set_string(mut db: Db, key: Vec<u8>, move value: Vec<u8>) {
+    let _ = db.remove_key(key)
+    db.kinds.insert(key.clone(), T_STRING)
+    db.strs.insert(key.clone(), move value)
+    db.dirty = true
+}
+
+/// Replaces a string value and keeps its expiry.
+pub fn Db.put_string(mut db: Db, key: Vec<u8>, move value: Vec<u8>) {
+    if db.strs.index_of_opt(key) is .Some(i) {
+        let values = db.strs.values_view_mut()
+        values[i] = move value
+        db.dirty = true
+    } else {
+        db.set_string(key, move value)
+    }
+}

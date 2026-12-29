@@ -1,0 +1,110 @@
+# Command and Lua behaviour the captured traffic does not pin down.
+flushall
+set a 1
+incr a
+incrby a 10
+decrby a 3
+set a x nx
+set a y xx get
+get a
+getdel a
+get a
+setex s 100 v
+ttl s
+set s w keepttl
+ttl s
+persist s
+ttl s
+ttl nope
+append s zz
+strlen s
+mset m1 1 m2 2
+mget m1 m2 nope
+del m1 m2 nope
+exists s s
+type s
+incr s
+hset h f v g w
+hsetnx h f z
+hmget h f g x
+hgetall h
+hincrby h n 5
+hdel h f
+hkeys h
+hlen h
+get h
+rpush l a b c d
+lpush l z
+lrange l 0 -1
+lrange l -2 -1
+llen l
+lindex l -1
+lrem l 0 b
+ltrim l 0 2
+rpop l
+lpop l 2
+rpoplpush l l2
+lrange l2 0 -1
+sadd set a b c
+sadd set a
+sismember set a
+srem set a zz
+scard set
+smembers set
+zadd z 3 c 1 a 2 b 2 bb
+zadd z nx 9 a 4 d
+zadd z xx ch 5 c 7 zz
+zadd z gt ch 1 d 8 d
+zadd z incr 2 a
+zscore z a
+zincrby z 1.5 b
+zrange z 0 -1 withscores
+zrevrange z 0 1
+zrangebyscore z 2 5 withscores limit 0 2
+zrevrangebyscore z +inf (2
+zrank z b
+zcount z -inf +inf
+zrem z bb nope
+zpopmin z
+zcard z
+bzpopmin z nope 0.05
+bzpopmin nope 0.05
+xadd st 1-1 f v
+xadd st 2-1 g w
+xadd st 1-1 h x
+xlen st
+xrange st - +
+xrevrange st + - count 1
+xread count 5 streams st 1-1
+xread block 10 streams st $
+xtrim st maxlen 1
+xrange st - +
+expire st 100
+pexpire st -1
+exists st
+keys *
+nosuchcommand
+get
+eval "return {1, 2.9, 'a', true, false, 'z'}" 0
+eval "local t = {} for i = 1, 5 do t[#t + 1] = i * i end return {#t, table.concat(t, ','), tostring(10 / 4), 10 % 3, -7 % 3}" 0
+eval "return {string.match('bull:q:job:12', '.*:(.*)'), string.sub('hello', 2, -2), ('x'):rep(3), string.find('abc', 'b')}" 0
+eval "return {string.gsub('a.b.c', '%.', '/'), string.match('k=42;', '(%a+)=(%d+)')}" 0
+eval "local o = cjson.decode(ARGV[1]) return {cjson.encode(o.a), o.b, type(o.c), cjson.encode({}), cjson.encode({x = 'a/b'})}" 0 "{\"a\":[1,2,{\"d\":1}],\"b\":\"s\\u00e9\",\"c\":null}"
+eval "local p = cmsgpack.pack({1, -100, 70000, -70000, 1.5, 's', {a = true}}) return {cjson.encode(cmsgpack.unpack(p)), #p, p}" 0
+eval "local function f(...) local a = {...} return select('#', ...), a[1] end return {f(1, 2, 3)}" 0
+eval "local n = 0 local t = {a = 1, b = 2, c = 3} for k, v in pairs(t) do n = n + v end repeat n = n + 1 until n >= 10 while true do n = n + 1 break end return {n, next({}) == nil, type(next(t))}" 0
+eval "local t = {5, 2, 8} table.sort(t, function(a, b) return a > b end) table.insert(t, 1, 9) table.remove(t) return {unpack(t)}" 0
+eval "local ok, e = pcall(function() error({code = 'X'}) end) return {tostring(ok), e.code}" 0
+eval "redis.call('rpush', KEYS[1], 'a', 'b') local r = {} for i, v in ipairs(redis.call('lrange', KEYS[1], 0, -1)) do r[i] = v .. i end return r" 1 ll
+eval "return redis.call('set', KEYS[1], '1')" 1 k
+eval "return redis.call('get', 'absent') == false" 0
+eval "return redis.error_reply('MYERR boom')" 0
+eval "return redis.status_reply('FINE')" 0
+evalsha 0000000000000000000000000000000000000000 0
+script load "return ARGV[1]"
+evalsha 098e0f0d1448c0a81dafe820f66d460eb09263da 0 hi
+multi
+incr tx
+incr tx
+exec
+#dump

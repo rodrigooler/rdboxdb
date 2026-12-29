@@ -1,0 +1,224 @@
+namespace rdbx.lua
+
+pub struct LuaError { value: V }
+
+pub fn err(msg: str) -> LuaError { LuaError { value: .Str(rdbx.bytes(msg)) } }
+
+pub enum Tok {
+    Name(str)
+    Num(f64)
+    Str(Vec<u8>)
+    /// Punctuation and keywords.
+    Sym(str)
+    Eof
+}
+
+fn is_digit(c: u8) -> bool {
+    let lo: u8 = '0'
+    let hi: u8 = '9'
+    c >= lo && c <= hi
+}
+
+fn is_alpha(c: u8) -> bool {
+    let a: u8 = 'a'
+    let z: u8 = 'z'
+    let au: u8 = 'A'
+    let zu: u8 = 'Z'
+    let under: u8 = '_'
+    (c >= a && c <= z) || (c >= au && c <= zu) || c == under
+}
+
+fn is_keyword(s: str) -> bool {
+    match s {
+        "and" | "break" | "do" | "else" | "elseif" | "end" | "false" | "for" | "function" | "if" | "in" | "local" | "nil" | "not" | "or" | "repeat" | "return" | "then" | "true" | "until" | "while" => true,
+        _ => false,
+    }
+}
+
+pub fn at_byte(s: [u8], i: u64) -> u8 { if i < s.len() { s[i] } else { 0 } }
+
+fn hex_value(c: u8) -> Option<u64> {
+    if is_digit(c) {
+        let zero: u8 = '0'
+        return .Some((c - zero).to_u64())
+    }
+    let a: u8 = 'a'
+    let f: u8 = 'f'
+    let au: u8 = 'A'
+    let fu: u8 = 'F'
+    if c >= a && c <= f { return .Some((c - a).to_u64() + 10) }
+    if c >= au && c <= fu { return .Some((c - au).to_u64() + 10) }
+    .None
+}
+
+/// A decimal or `0x` numeral, as Lua's `tonumber` accepts it.
+pub fn parse_number(s: [u8]) -> Option<f64> {
+    let t = rdbx.text(s)
+    let body = rdbx.bytes(t.trim())
+    if body.len() == 0 { return .None }
+    let zero: u8 = '0'
+    let x: u8 = 'x'
+    let xu: u8 = 'X'
+    if body.len() > 2 && body[0] == zero && (body[1] == x || body[1] == xu) {
+        let n: f64 = 0.0
+        for i in 2..body.len() {
+            if hex_value(body[i]) is .Some(d) { n = n * 16.0 + d.to_f64() } else { return .None }
+        }
+        return .Some(n)
+    }
+    // Only digits, sign, point and exponent: "inf" and "nan" are not Lua numerals here.
+    for c in body {
+        let plus: u8 = '+'
+        let minus: u8 = '-'
+        let dot: u8 = '.'
+        let e: u8 = 'e'
+        let eu: u8 = 'E'
+        if !(is_digit(c) || c == plus || c == minus || c == dot || c == e || c == eu) { return .None }
+    }
+    try { .Some(std.num.parse_f64(rdbx.text(body))?) } catch { std.Malformed { .. } => .None }
+}
+
+/// The level of a long bracket opening at `i` (`[[` is 0, `[==[` is 2).
+fn long_open(s: [u8], i: u64) -> Option<u64> {
+    let open: u8 = '['
+    let eq: u8 = '='
+    if at_byte(s, i) != open { return .None }
+    let n = loop (k: u64 = i + 1) {
+        if at_byte(s, k) != eq { break k - i - 1 }
+        continue(k + 1)
+    }
+    if at_byte(s, i + 1 + n) == open { .Some(n) } else { .None }
+}
+
+/// The index just past `]==]` of `level`, searching from `i`.
+fn long_close(s: [u8], i: u64, level: u64) -> u64 fails { LuaError } {
+    let close: u8 = ']'
+    let eq: u8 = '='
+    for k in i..s.len() {
+        if s[k] == close {
+            let all = true
+            for j in 0..level { if at_byte(s, k + 1 + j) != eq { all = false } }
+            if all && at_byte(s, k + 1 + level) == close { return k + level + 2 }
+        }
+    }
+    fail err("unfinished long string or comment")
+}
+
+fn quoted(s: [u8], start: u64, mut out: Vec<u8>) -> u64 fails { LuaError } {
+    let quote = s[start]
+    let back: u8 = '\\'
+    let nl: u8 = '\n'
+    loop (i: u64 = start + 1) {
+        if i >= s.len() || s[i] == nl { fail err("unfinished string") }
+        if s[i] == quote { break i + 1 }
+        if s[i] != back {
+            out.push(s[i])
+            continue(i + 1)
+        }
+        let c = at_byte(s, i + 1)
+        if is_digit(c) {
+            let zero: u8 = '0'
+            let got = loop (k: u64 = 0, n: u64 = 0) {
+                if k >= 3 || !is_digit(at_byte(s, i + 1 + k)) { break (k, n) }
+                continue(k + 1, n * 10 + (s[i + 1 + k] - zero).to_u64())
+            }
+            if got.1 > 255 { fail err("escape sequence too large") }
+            out.push(got.1.to_u8())
+            continue(i + 1 + got.0)
+        }
+        let n: u8 = 'n'
+        let t: u8 = 't'
+        let r: u8 = 'r'
+        let a: u8 = 'a'
+        let b: u8 = 'b'
+        let f: u8 = 'f'
+        let v: u8 = 'v'
+        if c == n || c == nl { out.push(10) }
+        else if c == t { out.push(9) }
+        else if c == r { out.push(13) }
+        else if c == a { out.push(7) }
+        else if c == b { out.push(8) }
+        else if c == f { out.push(12) }
+        else if c == v { out.push(11) }
+        else { out.push(c) }
+        continue(i + 2)
+    }
+}
+
+fn symbol_at(s: [u8], i: u64) -> str fails { LuaError } {
+    let rest = rdbx.text(s[i..std.num.min(i + 3, s.len())])
+    if rest.starts_with("...") { return "..." }
+    let two = ["==", "~=", "<=", ">=", ".."]
+    for t in two { if rest.starts_with(t) { return t.clone() } }
+    let one = ["+", "-", "*", "/", "%", "^", "#", "<", ">", "=", "(", ")", "{", "}", "[", "]", ";", ":", ",", "."]
+    for t in one { if rest.starts_with(t) { return t.clone() } }
+    fail err("unexpected symbol near '$rest'")
+}
+
+pub fn lex(s: [u8]) -> Vec<Tok> fails { LuaError } {
+    let out: Vec<Tok> = []
+    let dash: u8 = '-'
+    let dq: u8 = '"'
+    let sq: u8 = '\''
+    let dot: u8 = '.'
+    let nl: u8 = '\n'
+    let space: u8 = ' '
+    loop (i: u64 = 0) {
+        if i >= s.len() { break }
+        let c = s[i]
+        if c <= space { continue(i + 1) }
+        if c == dash && at_byte(s, i + 1) == dash {
+            if long_open(s, i + 2) is .Some(level) {
+                continue(long_close(s, i + 4 + level, level)?)
+            }
+            let end = loop (k: u64 = i + 2) {
+                if k >= s.len() || s[k] == nl { break k }
+                continue(k + 1)
+            }
+            continue(end)
+        }
+        if is_alpha(c) {
+            let end = loop (k: u64 = i + 1) {
+                if k >= s.len() || !(is_alpha(s[k]) || is_digit(s[k])) { break k }
+                continue(k + 1)
+            }
+            let word = rdbx.text(s[i..end])
+            if is_keyword(word) { out.push(.Sym(word)) } else { out.push(.Name(word)) }
+            continue(end)
+        }
+        if is_digit(c) || (c == dot && is_digit(at_byte(s, i + 1))) {
+            let plus: u8 = '+'
+            let e: u8 = 'e'
+            let eu: u8 = 'E'
+            let end = loop (k: u64 = i + 1) {
+                if k >= s.len() { break k }
+                let d = s[k]
+                if is_alpha(d) || is_digit(d) || d == dot { continue(k + 1) }
+                if (d == plus || d == dash) && (s[k - 1] == e || s[k - 1] == eu) { continue(k + 1) }
+                break k
+            }
+            if parse_number(s[i..end]) is .Some(n) { out.push(.Num(n)) } else { fail err("malformed number") }
+            continue(end)
+        }
+        if c == dq || c == sq {
+            let body: Vec<u8> = []
+            let end = quoted(s, i, mut body)?
+            out.push(.Str(body))
+            continue(end)
+        }
+        if long_open(s, i) is .Some(level) {
+            let from = i + 2 + level
+            let end = long_close(s, from, level)?
+            // A newline right after the opening bracket is not part of the string.
+            let start = if at_byte(s, from) == nl { from + 1 } else { from }
+            out.push(.Str(s[start..end - level - 2].to_vec()))
+            continue(end)
+        }
+        let sym = symbol_at(s, i)?
+        let n = sym.len()
+        out.push(.Sym(sym))
+        continue(i + n)
+    }
+    out.push(.Eof)
+    out
+}

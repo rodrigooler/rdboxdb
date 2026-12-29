@@ -1,0 +1,117 @@
+namespace rdbx
+
+const INFO_TEXT: str = "# Server\r\nredis_version:7.4.0\r\nredis_mode:standalone\r\nserver_name:rdboxdb\r\n# Persistence\r\nloading:0\r\n# Memory\r\nused_memory:0\r\nused_memory_human:0B\r\nmaxmemory:0\r\nmaxmemory_policy:noeviction\r\n# Replication\r\nrole:master\r\n"
+
+fn route(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    match name {
+        "PING" => if a.len() > 1 { .Bulk(a[1].clone()) } else { .Status("PONG") },
+        "ECHO" => {
+            need(a, 2)?
+            .Bulk(a[1].clone())
+        }
+        "SELECT" => {
+            need(a, 2)?
+            if int(a[1])? != 0 { fail CmdError { msg: "ERR only database 0 is implemented by rdboxdb" } }
+            ok()
+        }
+        "INFO" => bulk(bytes(INFO_TEXT)),
+        "TIME" => {
+            let secs = db.now_ms / 1000
+            let micros = (db.now_ms % 1000) * 1000
+            let out: Vec<Vec<u8>> = []
+            out.push(bytes("$secs"))
+            out.push(bytes("$micros"))
+            bulks(out)
+        }
+        "CLIENT" => {
+            need(a, 2)?
+            let sub = upper(a[1])
+            if sub != "SETNAME" && sub != "SETINFO" { fail missing("CLIENT $sub") }
+            ok()
+        }
+        "CONFIG" => {
+            need(a, 3)?
+            if upper(a[1]) != "GET" || upper(a[2]) != "MAXMEMORY-POLICY" { fail missing("CONFIG other than GET maxmemory-policy") }
+            let out: Vec<Vec<u8>> = []
+            out.push(bytes("maxmemory-policy"))
+            out.push(bytes("noeviction"))
+            bulks(out)
+        }
+        "DEL" | "UNLINK" | "EXISTS" | "TYPE" | "EXPIRE" | "PEXPIRE" | "EXPIREAT" | "PEXPIREAT" | "TTL" | "PTTL" | "PERSIST" | "KEYS" | "SCAN" | "DBSIZE" | "FLUSHALL" | "FLUSHDB" | "RENAME" => keys_command(mut db, name, a)?,
+        "GET" | "SET" | "SETEX" | "PSETEX" | "SETNX" | "GETDEL" | "GETSET" | "MGET" | "MSET" | "INCR" | "DECR" | "INCRBY" | "DECRBY" | "INCRBYFLOAT" | "APPEND" | "STRLEN" => string_command(mut db, name, a)?,
+        "HSET" | "HMSET" | "HSETNX" | "HGET" | "HEXISTS" | "HSTRLEN" | "HMGET" | "HGETALL" | "HKEYS" | "HVALS" | "HLEN" | "HSCAN" | "HDEL" | "HINCRBY" | "HINCRBYFLOAT" => hash_command(mut db, name, a)?,
+        "LPUSH" | "RPUSH" | "LPOP" | "RPOP" | "LLEN" | "LRANGE" | "LINDEX" | "LSET" | "LTRIM" | "LREM" | "LPOS" | "RPOPLPUSH" | "LMOVE" | "BRPOPLPUSH" | "BLMOVE" | "BLPOP" | "BRPOP" => list_command(mut db, name, a)?,
+        "SADD" | "SREM" | "SMEMBERS" | "SCARD" | "SISMEMBER" | "SMISMEMBER" | "SPOP" | "SSCAN" => set_command(mut db, name, a)?,
+        "ZADD" | "ZINCRBY" | "ZSCORE" | "ZMSCORE" | "ZCARD" | "ZCOUNT" | "ZRANGE" | "ZREVRANGE" | "ZRANGEBYSCORE" | "ZREVRANGEBYSCORE" | "ZRANK" | "ZREVRANK" | "ZREM" | "ZREMRANGEBYSCORE" | "ZREMRANGEBYRANK" | "ZPOPMIN" | "ZPOPMAX" | "BZPOPMIN" | "BZPOPMAX" | "ZSCAN" => zset_command(mut db, name, a)?,
+        "XADD" | "XREAD" | "XLEN" | "XRANGE" | "XREVRANGE" | "XTRIM" | "XDEL" => stream_command(mut db, name, a)?,
+        _ => fail missing(name),
+    }
+}
+
+/// One data command; also what `redis.call` runs.
+pub fn exec(mut db: Db, a: Vec<Vec<u8>>) -> Reply {
+    if a.len() == 0 { return .Error("ERR empty command") }
+    let name = upper(a[0])
+    try { route(mut db, name, a)? } catch { CmdError { msg } => .Error(msg) }
+}
+
+pub fn sha_hex(data: [u8]) -> str {
+    let digest = std.crypto.sha1(data)
+    let digits = "0123456789abcdef"
+    let out: Vec<u8> = []
+    for b in digest {
+        out.push(digits.byte((b >> 4).to_u64()))
+        out.push(digits.byte((b & 15).to_u64()))
+    }
+    text(out)
+}
+
+fn eval(mut db: Db, mut scripts: Map<str, Vec<u8>>, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    need(a, 3)?
+    let sha = if name == "EVALSHA" { text(a[1]) } else { sha_hex(a[1]) }
+    if name == "EVAL" && !scripts.contains(sha) { scripts.insert(sha.clone(), a[1].clone()) }
+    let numkeys = int(a[2])?
+    if numkeys < 0 { fail CmdError { msg: "ERR Number of keys can't be negative" } }
+    if numkeys.to_u64() > a.len() - 3 { fail CmdError { msg: "ERR Number of keys can't be greater than number of args" } }
+    let split = 3 + numkeys.to_u64()
+    let keys: Vec<Vec<u8>> = []
+    let argv: Vec<Vec<u8>> = []
+    for i in 3..a.len() {
+        if i < split { keys.push(a[i].clone()) } else { argv.push(a[i].clone()) }
+    }
+    if scripts.get_cloned(sha) is .Some(source) {
+        lua.run(mut db, source, keys, argv, sha)
+    } else {
+        fail CmdError { msg: "NOSCRIPT No matching script. Please use EVAL." }
+    }
+}
+
+fn script(mut scripts: Map<str, Vec<u8>>, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    need(a, 2)?
+    let sub = upper(a[1])
+    if sub == "LOAD" {
+        need(a, 3)?
+        let sha = sha_hex(a[2])
+        if !scripts.contains(sha) { scripts.insert(sha.clone(), a[2].clone()) }
+        bulk(bytes(sha))
+    } else if sub == "EXISTS" {
+        let out: Vec<Reply> = []
+        for i in 2..a.len() { out.push(.Int(if scripts.contains(text(a[i])) { 1 } else { 0 })) }
+        .Array(out)
+    } else if sub == "FLUSH" {
+        scripts = Map.new()
+        ok()
+    } else {
+        fail missing("SCRIPT $sub")
+    }
+}
+
+/// A client command: scripting on top of `exec`.
+pub fn run(mut db: Db, mut scripts: Map<str, Vec<u8>>, a: Vec<Vec<u8>>) -> Reply {
+    let name = upper(a[0])
+    try {
+        if name == "EVAL" || name == "EVALSHA" { eval(mut db, mut scripts, name, a)? }
+        else if name == "SCRIPT" { script(mut scripts, a)? }
+        else { exec(mut db, a) }
+    } catch { CmdError { msg } => .Error(msg) }
+}

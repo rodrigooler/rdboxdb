@@ -1,0 +1,189 @@
+namespace rdbx.lua
+
+/// Lua string patterns (no `%b`, `%f` or back-references). Capture `len` is `NONE` while open.
+struct Capture { from: u64, len: u64 }
+
+fn class_matches(c: u8, class: u8) -> bool {
+    let lower: u8 = 'a'
+    let upper_a: u8 = 'A'
+    let upper_z: u8 = 'Z'
+    let negate = class >= upper_a && class <= upper_z
+    let k: u8 = if negate { class + (lower - upper_a) } else { class }
+    let a: u8 = 'a'
+    let d: u8 = 'd'
+    let s: u8 = 's'
+    let w: u8 = 'w'
+    let l: u8 = 'l'
+    let u: u8 = 'u'
+    let p: u8 = 'p'
+    let c_: u8 = 'c'
+    let x: u8 = 'x'
+    let z: u8 = 'z'
+    let zero: u8 = '0'
+    let nine: u8 = '9'
+    let space: u8 = ' '
+    let digit = c >= zero && c <= nine
+    let lo = c >= a && c <= z
+    let up = c >= upper_a && c <= upper_z
+    let found = if k == a { lo || up }
+        else if k == d { digit }
+        else if k == s { c == space || (c >= 9 && c <= 13) }
+        else if k == w { digit || lo || up }
+        else if k == l { lo }
+        else if k == u { up }
+        else if k == p { c > space && c < 127 && !(digit || lo || up) }
+        else if k == c_ { c < 32 || c == 127 }
+        else if k == x { digit || (c >= a && c <= a + 5) || (c >= upper_a && c <= upper_a + 5) }
+        else { return c == class }
+    if negate { !found } else { found }
+}
+
+/// Index just past the single-character pattern item starting at `at`.
+fn item_end(p: [u8], at: u64) -> u64 fails { LuaError } {
+    let esc: u8 = '%'
+    let open: u8 = '['
+    let close: u8 = ']'
+    let caret: u8 = '^'
+    if p[at] == esc {
+        if at + 1 >= p.len() { fail err("malformed pattern (ends with '%')") }
+        return at + 2
+    }
+    if p[at] != open { return at + 1 }
+    let i = at + 1
+    if i < p.len() && p[i] == caret { i += 1 }
+    loop (k: u64 = i, started: bool = false) {
+        if k >= p.len() { fail err("malformed pattern (missing ']')") }
+        if p[k] == close && started { break k + 1 }
+        if p[k] == esc { continue(k + 2, true) }
+        continue(k + 1, true)
+    }
+}
+
+fn single(s: [u8], at: u64, p: [u8], from: u64, to: u64) -> bool {
+    if at >= s.len() { return false }
+    let c = s[at]
+    let esc: u8 = '%'
+    let open: u8 = '['
+    let caret: u8 = '^'
+    let dot: u8 = '.'
+    let dash: u8 = '-'
+    if p[from] == dot { return true }
+    if p[from] == esc { return class_matches(c, p[from + 1]) }
+    if p[from] != open { return p[from] == c }
+    let i = from + 1
+    let negate = p[i] == caret
+    if negate { i += 1 }
+    let found = loop (k: u64 = i) {
+        if k >= to - 1 { break false }
+        if p[k] == esc {
+            if class_matches(c, p[k + 1]) { break true }
+            continue(k + 2)
+        }
+        if k + 2 < to - 1 && p[k + 1] == dash {
+            if c >= p[k] && c <= p[k + 2] { break true }
+            continue(k + 3)
+        }
+        if p[k] == c { break true }
+        continue(k + 1)
+    }
+    found != negate
+}
+
+/// Where a match of `p[pi..]` starting at `si` ends.
+fn match_here(s: [u8], si: u64, p: [u8], pi: u64, mut caps: Vec<Capture>, depth: u64) -> Option<u64> fails { LuaError } {
+    if depth > 4000 { fail err("pattern too complex") }
+    if pi >= p.len() { return .Some(si) }
+    let open: u8 = '('
+    let close: u8 = ')'
+    let dollar: u8 = '$'
+    let esc: u8 = '%'
+    let b: u8 = 'b'
+    let f: u8 = 'f'
+    let zero: u8 = '0'
+    let nine: u8 = '9'
+    let star: u8 = '*'
+    let plus: u8 = '+'
+    let quest: u8 = '?'
+    let dash: u8 = '-'
+    if p[pi] == open {
+        caps.push(Capture { from: si, len: NONE })
+        let got = match_here(s, si, p, pi + 1, mut caps, depth + 1)?
+        if got.is_none() { caps.truncate(caps.len() - 1) }
+        return got
+    }
+    if p[pi] == close {
+        let at = loop (k: u64 = caps.len()) {
+            if k == 0 { fail err("invalid pattern capture") }
+            if caps[k - 1].len == NONE { break k - 1 }
+            continue(k - 1)
+        }
+        caps[at].len = si - caps[at].from
+        let got = match_here(s, si, p, pi + 1, mut caps, depth + 1)?
+        if got.is_none() { caps[at].len = NONE }
+        return got
+    }
+    if p[pi] == dollar && pi + 1 == p.len() { return if si == s.len() { .Some(si) } else { .None } }
+    if p[pi] == esc && pi + 1 < p.len() && (p[pi + 1] == b || p[pi + 1] == f || (p[pi + 1] >= zero && p[pi + 1] <= nine)) {
+        fail err("pattern %b, %f and back-references are not implemented by rdboxdb")
+    }
+    let end = item_end(p, pi)?
+    let q: u8 = if end < p.len() { p[end] } else { 0 }
+    let first = single(s, si, p, pi, end)
+    if q == quest {
+        if first {
+            let got = match_here(s, si + 1, p, end + 1, mut caps, depth + 1)?
+            if got.is_some() { return got }
+        }
+        return match_here(s, si, p, end + 1, mut caps, depth + 1)?
+    }
+    if q == star || q == plus {
+        if q == plus && !first { return .None }
+        let base = if q == plus { si + 1 } else { si }
+        let count = loop (n: u64 = 0) {
+            if !single(s, base + n, p, pi, end) { break n }
+            continue(n + 1)
+        }
+        return loop (n: u64 = count) {
+            let got = match_here(s, base + n, p, end + 1, mut caps, depth + 1)?
+            if got.is_some() { break got }
+            if n == 0 { break .None }
+            continue(n - 1)
+        }
+    }
+    if q == dash {
+        return loop (at: u64 = si) {
+            let got = match_here(s, at, p, end + 1, mut caps, depth + 1)?
+            if got.is_some() { break got }
+            if !single(s, at, p, pi, end) { break .None }
+            continue(at + 1)
+        }
+    }
+    if first { match_here(s, si + 1, p, end, mut caps, depth + 1)? } else { .None }
+}
+
+pub struct Match {
+    from: u64
+    to: u64
+    captures: Vec<V>
+}
+
+/// The first match at or after `init`; `captures` is empty when the pattern has none.
+pub fn search(s: [u8], p: [u8], init: u64) -> Option<Match> fails { LuaError } {
+    let caret: u8 = '^'
+    let anchored = p.len() > 0 && p[0] == caret
+    let start: u64 = if anchored { 1 } else { 0 }
+    loop (at: u64 = init) {
+        if at > s.len() { break .None }
+        let caps: Vec<Capture> = []
+        if match_here(s, at, p, start, mut caps, 0)? is .Some(end) {
+            let values: Vec<V> = []
+            for cap in caps {
+                if cap.len == NONE { fail err("unfinished capture") }
+                values.push(.Str(s[cap.from..cap.from + cap.len].to_vec()))
+            }
+            break .Some(Match { from: at, to: end, captures: values })
+        }
+        if anchored { break .None }
+        continue(at + 1)
+    }
+}

@@ -1,0 +1,284 @@
+namespace rdbx
+
+const LOOPBACK: u32 = 2130706433
+const LISTENER: u64 = 9223372036854775808
+
+struct Conn {
+    inbox: std.bytes.Bytes
+    outbox: std.bytes.Bytes
+    sent: u64
+    /// Parked on a blocking command, kept in `parked`; `deadline` 0 waits forever.
+    waiting: bool
+    parked: Vec<Vec<u8>>
+    deadline: u64
+    multi: bool
+    queued: Vec<Vec<Vec<u8>>>
+    closing: bool
+}
+
+fn Conn.new() -> Conn {
+    Conn { inbox: std.bytes.Bytes.with_capacity(4096), outbox: std.bytes.Bytes.with_capacity(4096), sent: 0, waiting: false, parked: [], deadline: 0, multi: false, queued: [], closing: false }
+}
+
+struct Server {
+    db: Db
+    scripts: Map<str, Vec<u8>>
+    conns: Map<i32, Conn>
+    /// Blocked descriptors, oldest first.
+    waiting: Vec<i32>
+}
+
+fn wall_ms() -> u64 needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    (t.ns / 1_000_000).to_u64()
+}
+
+/// Runs one request for one client, handling transactions and parking.
+fn request(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>, move args: Vec<Vec<u8>>) {
+    if args.len() == 0 { return }
+    let name = upper(args[0])
+    if name == "QUIT" {
+        encode(mut c.outbox, ok())
+        c.closing = true
+    } else if name == "MULTI" {
+        if c.multi {
+            encode(mut c.outbox, .Error("ERR MULTI calls can not be nested"))
+        } else {
+            c.multi = true
+            encode(mut c.outbox, ok())
+        }
+    } else if name == "DISCARD" {
+        encode(mut c.outbox, if c.multi { ok() } else { .Error("ERR DISCARD without MULTI") })
+        c.multi = false
+        c.queued.clear()
+    } else if name == "EXEC" {
+        if !c.multi {
+            encode(mut c.outbox, .Error("ERR EXEC without MULTI"))
+        } else {
+            let out: Vec<Reply> = []
+            for q in c.queued {
+                let r = run(mut db, mut scripts, q)
+                out.push(if r is .Block(_) { .NilArray } else { move r })
+            }
+            c.multi = false
+            c.queued.clear()
+            encode(mut c.outbox, .Array(out))
+        }
+    } else if c.multi {
+        c.queued.push(move args)
+        encode(mut c.outbox, .Status("QUEUED"))
+    } else {
+        let r = run(mut db, mut scripts, args)
+        if r is .Block(ms) {
+            pin_stream_ids(mut db, mut args)
+            c.waiting = true
+            c.deadline = if ms == 0 { 0 } else { db.now_ms + ms }
+            c.parked = move args
+        } else {
+            encode(mut c.outbox, r)
+        }
+    }
+}
+
+/// Runs every complete request buffered for `c` until it blocks.
+fn pump(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>) {
+    loop {
+        if c.waiting || c.closing { break }
+        let got = try {
+            parse_request(c.inbox.view_of())?
+        } catch {
+            Protocol { msg } => {
+                encode(mut c.outbox, .Error(msg))
+                c.closing = true
+                .None
+            }
+        }
+        if got is .Some(req) {
+            c.inbox.consume(req.used)
+            request(mut c, mut db, mut scripts, req.args.clone())
+        } else {
+            break
+        }
+    }
+}
+
+fn readable_and_writable() -> std.sys.Interest {
+    std.sys.Interest.union(std.sys.Interest.of(.Readable), std.sys.Interest.of(.Writable))
+}
+
+fn watch(mut poll: std.sys.Poller, fd: i32, interest: std.sys.Interest) needs { std.sys.Poll } {
+    try {
+        std.sys.Poll.modify(mut poll, fd, std.sys.Token { raw: fd.to_u64() }, interest)?
+    } catch {
+        std.sys.IoError { .. } => {
+            try { std.sys.Poll.register(mut poll, fd, std.sys.Token { raw: fd.to_u64() }, interest)? } catch {
+                std.sys.IoError { .. } => complain("rdboxdb: cannot watch a client descriptor"),
+            }
+        }
+    }
+}
+
+fn complain(s: str) {
+    let line = dbg(s.clone())
+    let _ = line.len()
+}
+
+fn close_fd(fd: i32) needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    std.sys.Net.close_quiet(move f)
+}
+
+/// Writes what it can; returns false when the connection must be closed.
+fn flush(mut c: Conn, fd: i32, mut poll: std.sys.Poller) -> bool needs { std.sys.Net, std.sys.Poll } {
+    loop {
+        if c.sent >= c.outbox.len() { break }
+        let f = std.os.from_raw(fd)
+        let step = try {
+            std.sys.Net.send_from(f, c.outbox, c.sent)?.to_i64()
+        } catch {
+            std.sys.IoError { kind, .. } => if kind is .WouldBlock { 0 - 1 } else { 0 - 2 },
+        }
+        let _ = std.os.into_raw(move f)
+        if step == 0 - 2 { return false }
+        if step < 0 {
+            watch(mut poll, fd, readable_and_writable())
+            return true
+        }
+        c.sent += step.to_u64()
+    }
+    if c.sent > 0 {
+        c.outbox.clear()
+        c.sent = 0
+        watch(mut poll, fd, std.sys.Interest.of(.Readable))
+    }
+    !c.closing
+}
+
+/// One read onto the inbox; false when the peer is gone.
+fn fill(mut c: Conn, fd: i32) -> bool needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let alive = try {
+        std.sys.Net.recv_upto(f, mut c.inbox, 65536)? > 0
+    } catch {
+        std.sys.IoError { kind, .. } => kind is .WouldBlock,
+    }
+    let _ = std.os.into_raw(move f)
+    alive
+}
+
+fn Server.drop(mut s: Server, fd: i32, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
+    try { std.sys.Poll.deregister(mut poll, fd)? } catch { std.sys.IoError { .. } => complain("rdboxdb: deregister failed") }
+    let _ = s.conns.remove(fd)
+    s.waiting.retain { w => w != fd }
+    close_fd(fd)
+}
+
+/// Flushes one client after it was served, and records whether it is now parked.
+fn Server.settle(mut s: Server, fd: i32, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
+    if s.conns.index_of_opt(fd) is .Some(i) {
+        let all = s.conns.values_view_mut()
+        let alive = flush(mut all[i], fd, mut poll)
+        if !alive {
+            s.drop(fd, mut poll)
+        } else if all[i].waiting && !s.waiting.contains(fd) {
+            s.waiting.push(fd)
+        }
+    }
+}
+
+/// Retries one parked command; true when it got its answer.
+fn retry(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>) -> bool {
+    let r = run(mut db, mut scripts, c.parked)
+    if r is .Block(_) {
+        if c.deadline == 0 || c.deadline > db.now_ms { return false }
+        let name = upper(c.parked[0])
+        encode(mut c.outbox, if name == "BRPOPLPUSH" || name == "BLMOVE" { .Nil } else { .NilArray })
+    } else {
+        encode(mut c.outbox, r)
+    }
+    c.waiting = false
+    c.parked = []
+    pump(mut c, mut db, mut scripts)
+    true
+}
+
+/// Serves parked clients until no write is left unseen.
+fn Server.wake(mut s: Server, expired: bool, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
+    let again = s.db.dirty || expired
+    loop {
+        if !again { break }
+        s.db.dirty = false
+        let queue = s.waiting.clone()
+        for fd in queue {
+            if s.conns.index_of_opt(fd) is .Some(i) {
+                let all = s.conns.values_view_mut()
+                if retry(mut all[i], mut s.db, mut s.scripts) {
+                    s.waiting.retain { w => w != fd }
+                    s.settle(fd, mut poll)
+                }
+            }
+        }
+        again = s.db.dirty
+    }
+}
+
+fn Server.next_deadline(s: Server) -> Option<u64> {
+    let best: u64 = 0
+    for fd in s.waiting {
+        if s.conns.get_view(fd) is .Some(c) && c.deadline != 0 && (best == 0 || c.deadline < best) { best = c.deadline }
+    }
+    if best == 0 { .None } else { .Some(best) }
+}
+
+fn accept_all(mut s: Server, listener: std.os.Fd, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
+    loop {
+        let got = try {
+            let conn = std.sys.Net.accept_nonblocking(listener)?
+            std.os.into_raw(move conn).to_i64()
+        } catch {
+            std.sys.IoError { .. } => 0 - 1,
+        }
+        if got < 0 { break }
+        let fd = got.to_i32()
+        s.conns.insert(fd, Conn.new())
+        watch(mut poll, fd, std.sys.Interest.of(.Readable))
+    }
+}
+
+pub fn serve(port: u16) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(.v4(std.sys.Ipv4Addr.LOCALHOST, port), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let poll = std.sys.Poll.open()?
+    std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
+    let s = Server { db: Db.new(), scripts: Map.new(), conns: Map.new(), waiting: [] }
+    let events: Vec<std.sys.PollEvent> = []
+    loop (turn: u64 = 0) {
+        let now = wall_ms()
+        let timeout: Option<u64> = if s.next_deadline() is .Some(at) {
+            .Some(if at > now { (at - now) * 1_000_000 } else { 0 })
+        } else {
+            .None
+        }
+        let _ = std.sys.Poll.wait(mut poll, mut events, timeout)?
+        s.db.now_ms = wall_ms()
+        for e in events {
+            if e.token.raw == LISTENER {
+                accept_all(mut s, listener, mut poll)
+                continue
+            }
+            let fd = e.token.raw.to_i32()
+            if s.conns.index_of_opt(fd) is .Some(i) {
+                let all = s.conns.values_view_mut()
+                let alive = !(e.readable || e.hangup || e.error) || fill(mut all[i], fd)
+                pump(mut all[i], mut s.db, mut s.scripts)
+                if alive { s.settle(fd, mut poll) } else { s.drop(fd, mut poll) }
+                s.wake(false, mut poll)
+            }
+        }
+        let now_after = wall_ms()
+        s.db.now_ms = now_after
+        s.wake(if s.next_deadline() is .Some(at) { at <= now_after } else { false }, mut poll)
+        continue(turn + 1)
+    }
+}

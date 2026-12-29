@@ -1,0 +1,88 @@
+namespace rdbx
+
+const MAX_ARGS: u64 = 1_048_576
+const MAX_BULK: u64 = 67_108_864
+
+/// One parsed request and how many bytes of input it took.
+pub struct Request {
+    args: Vec<Vec<u8>>
+    used: u64
+}
+
+pub struct Protocol { msg: str }
+
+/// The end of the line starting at `at` (the index of `\r`), or `None` while incomplete.
+fn line_end(b: [u8], at: u64) -> Option<u64> {
+    let cr: u8 = '\r'
+    for i in at..b.len() {
+        if b[i] == cr && i + 1 < b.len() { return .Some(i) }
+    }
+    .None
+}
+
+fn length(b: [u8], limit: u64) -> u64 fails { Protocol } {
+    let n = try { std.num.parse_u64(text(b))? } catch { _ => fail Protocol { msg: "ERR Protocol error: invalid length" } }
+    if n > limit { fail Protocol { msg: "ERR Protocol error: invalid length" } }
+    n
+}
+
+/// Parses one RESP array of bulk strings, or an inline command; `None` needs more input.
+pub fn parse_request(b: [u8]) -> Option<Request> fails { Protocol } {
+    if b.len() == 0 { return .None }
+    let star: u8 = '*'
+    let dollar: u8 = '$'
+    if b[0] != star {
+        let nl: u8 = '\n'
+        let end = loop (i: u64 = 0) {
+            if i >= b.len() { return .None }
+            if b[i] == nl { break i }
+            continue(i + 1)
+        }
+        let args: Vec<Vec<u8>> = []
+        let line = text(b[0..end])
+        for word in line.trim().split(" ") { if word.len() > 0 { args.push(bytes(word)) } }
+        return .Some(Request { args, used: end + 1 })
+    }
+    let head = if line_end(b, 1) is .Some(e) { e } else { return .None }
+    let count = length(b[1..head], MAX_ARGS)?
+    let args: Vec<Vec<u8>> = []
+    let at = head + 2
+    for _ in 0..count {
+        if at >= b.len() { return .None }
+        if b[at] != dollar { fail Protocol { msg: "ERR Protocol error: expected '$$'" } }
+        let end = if line_end(b, at + 1) is .Some(e) { e } else { return .None }
+        let n = length(b[at + 1..end], MAX_BULK)?
+        let from = end + 2
+        if from + n + 2 > b.len() { return .None }
+        args.push(b[from..from + n].to_vec())
+        at = from + n + 2
+    }
+    .Some(Request { args, used: at })
+}
+
+fn line(mut out: std.bytes.Bytes, lead: u8, body: str) {
+    out.push_byte(lead)
+    out.push_str(body)
+    out.push_str("\r\n")
+}
+
+pub fn encode(mut out: std.bytes.Bytes, r: Reply) {
+    match r {
+        .Status(s) => line(mut out, '+', s),
+        .Error(s) => line(mut out, '-', s.replace("\r", " ").replace("\n", " ")),
+        .Int(n) => line(mut out, ':', "$n"),
+        .Bulk(b) => {
+            let n = b.len()
+            line(mut out, '$', "$n")
+            out.push_bytes(b)
+            out.push_str("\r\n")
+        }
+        .Nil => out.push_str("$$-1\r\n"),
+        .NilArray | .Block(_) => out.push_str("*-1\r\n"),
+        .Array(items) => {
+            let n = items.len()
+            line(mut out, '*', "$n")
+            for it in items { encode(mut out, it) }
+        }
+    }
+}

@@ -1,0 +1,235 @@
+namespace rdbx.lua
+
+pub enum V {
+    Nil
+    Bool(bool)
+    Num(f64)
+    Str(Vec<u8>)
+    Table(u64)
+    Func(u64)
+    Native(str)
+    /// `cjson.null`.
+    Null
+}
+
+/// A table key; numbers by their bits.
+@derive(Eq, Hash)
+pub enum K {
+    B(bool)
+    N(u64)
+    S(Vec<u8>)
+    T(u64)
+    F(u64)
+    C(str)
+    Z
+}
+
+struct Pair { key: V, val: V }
+
+/// `arr` holds keys `1..=arr.len()`; everything else is in `map`, where a removed key keeps a nil value so `next` stays valid.
+pub struct Table {
+    arr: Vec<V>
+    map: Map<K, Pair>
+}
+
+struct Closure { proto: u64, scope: u64 }
+
+struct Scope {
+    parent: u64
+    names: Vec<str>
+    vals: Vec<V>
+    varargs: Vec<V>
+}
+
+/// Everything a script run owns. Tables, closures and scopes are indices, so no collector is needed.
+pub struct Vm {
+    db: rdbx.Db
+    tables: Vec<Table>
+    funcs: Vec<Closure>
+    scopes: Vec<Scope>
+    globals: Map<str, V>
+    steps: u64
+    depth: u64
+}
+
+/// Runaway scripts stop here instead of hanging the single-threaded server.
+const MAX_STEPS: u64 = 20_000_000
+const MAX_DEPTH: u64 = 160
+
+pub fn tick(mut vm: Vm) fails { LuaError } {
+    vm.steps += 1
+    if vm.steps > MAX_STEPS { fail err("script exceeded the step limit") }
+}
+
+pub fn str_value(s: str) -> V { .Str(rdbx.bytes(s)) }
+
+pub fn truthy(v: V) -> bool {
+    match v {
+        .Nil => false,
+        .Bool(b) => b,
+        _ => true,
+    }
+}
+
+pub fn type_name(v: V) -> str {
+    match v {
+        .Nil => "nil",
+        .Bool(_) => "boolean",
+        .Num(_) => "number",
+        .Str(_) => "string",
+        .Table(_) => "table",
+        .Func(_) | .Native(_) => "function",
+        .Null => "userdata",
+    }
+}
+
+pub fn to_number(v: V) -> Option<f64> {
+    match v {
+        .Num(n) => .Some(n),
+        .Str(s) => parse_number(s),
+        _ => .None,
+    }
+}
+
+pub fn number_of(v: V, what: str) -> f64 fails { LuaError } {
+    if to_number(v) is .Some(n) { return n }
+    let t = type_name(v)
+    fail err("attempt to $what a $t value")
+}
+
+/// What `tostring` shows.
+pub fn display(v: V) -> Vec<u8> {
+    match v {
+        .Nil => rdbx.bytes("nil"),
+        .Bool(b) => rdbx.bytes(if b { "true" } else { "false" }),
+        .Num(n) => rdbx.bytes(rdbx.number14(n)),
+        .Str(s) => s.clone(),
+        .Table(t) => rdbx.bytes("table: $t"),
+        .Func(f) => rdbx.bytes("function: $f"),
+        .Native(n) => rdbx.bytes("builtin: $n"),
+        .Null => rdbx.bytes("userdata: NULL"),
+    }
+}
+
+pub fn equal(a: V, b: V) -> bool {
+    match a {
+        .Nil => b is .Nil,
+        .Bool(x) => if b is .Bool(y) { x == y } else { false },
+        .Num(x) => if b is .Num(y) { x == y } else { false },
+        .Str(x) => if b is .Str(y) { x == y } else { false },
+        .Table(x) => if b is .Table(y) { x == y } else { false },
+        .Func(x) => if b is .Func(y) { x == y } else { false },
+        .Native(x) => if b is .Native(y) { x == y } else { false },
+        .Null => b is .Null,
+    }
+}
+
+pub fn key_of(v: V) -> K {
+    match v {
+        .Nil => .Z,
+        .Bool(b) => .B(b),
+        .Num(n) => .N(std.f64.to_bits(n + 0.0)),
+        .Str(s) => .S(s.clone()),
+        .Table(t) => .T(t),
+        .Func(f) => .F(f),
+        .Native(n) => .C(n.clone()),
+        .Null => .C("null"),
+    }
+}
+
+/// The 0-based slot when `v` is a positive integer.
+fn array_index(v: V) -> Option<u64> {
+    if v is .Num(n) && n >= 1.0 && n < 1.0e15 && n.to_i64().to_f64() == n { .Some(n.to_u64() - 1) } else { .None }
+}
+
+pub fn Vm.new_table(mut vm: Vm) -> u64 {
+    vm.tables.push(Table { arr: [], map: Map.new() })
+    vm.tables.len() - 1
+}
+
+pub fn Vm.list(mut vm: Vm, move items: Vec<V>) -> u64 {
+    vm.tables.push(Table { arr: move items, map: Map.new() })
+    vm.tables.len() - 1
+}
+
+pub fn Vm.get(vm: Vm, t: u64, key: V) -> V {
+    if array_index(key) is .Some(i) && i < vm.tables[t].arr.len() { return vm.tables[t].arr[i].clone() }
+    let k = key_of(key)
+    if vm.tables[t].map.get_view(k) is .Some(p) { p.val.clone() } else { .Nil }
+}
+
+pub fn Vm.field(vm: Vm, t: u64, name: str) -> V { vm.get(t, str_value(name)) }
+
+fn map_set(mut t: Table, key: V, move val: V) {
+    let k = key_of(key)
+    if t.map.index_of_opt(k) is .Some(i) {
+        let pairs = t.map.values_view_mut()
+        pairs[i].val = move val
+    } else if !(val is .Nil) {
+        t.map.insert(move k, Pair { key: key.clone(), val: move val })
+    }
+}
+
+fn table_set(mut t: Table, key: V, move val: V) {
+    if array_index(key) is .Some(i) {
+        if i < t.arr.len() {
+            t.arr[i] = move val
+            loop {
+                if t.arr.len() == 0 || !(t.arr[t.arr.len() - 1] is .Nil) { break }
+                t.arr.truncate(t.arr.len() - 1)
+            }
+            return
+        }
+        if i == t.arr.len() && !(val is .Nil) {
+            t.arr.push(move val)
+            loop {
+                let next: V = .Num((t.arr.len() + 1).to_f64())
+                let k = key_of(next)
+                if t.map.remove(k) is .Some(p) && !(p.val is .Nil) { t.arr.push(p.val.clone()) } else { break }
+            }
+            return
+        }
+    }
+    map_set(mut t, key, move val)
+}
+
+pub fn Vm.set(mut vm: Vm, t: u64, key: V, move val: V) fails { LuaError } {
+    if key is .Nil { fail err("table index is nil") }
+    table_set(mut vm.tables[t], key, move val)
+}
+
+pub fn Vm.set_field(mut vm: Vm, t: u64, name: str, move val: V) {
+    table_set(mut vm.tables[t], str_value(name), move val)
+}
+
+/// The pair after `key` in traversal order: array part first, then the map.
+pub fn Vm.after(vm: Vm, t: u64, key: V) -> Vec<V> fails { LuaError } {
+    let n = vm.tables[t].arr.len()
+    let start: u64 = 0
+    if key is .Nil {
+        start = 0
+    } else if array_index(key) is .Some(i) && i < n {
+        start = i + 1
+    } else {
+        let k = key_of(key)
+        if vm.tables[t].map.index_of_opt(k) is .Some(at) { start = n + at + 1 } else { fail err("invalid key to 'next'") }
+    }
+    let out: Vec<V> = []
+    for i in start..n {
+        if !(vm.tables[t].arr[i] is .Nil) {
+            out.push(.Num((i + 1).to_f64()))
+            out.push(vm.tables[t].arr[i].clone())
+            return out
+        }
+    }
+    let pairs = vm.tables[t].map.values_view()
+    for i in (if start > n { start - n } else { 0 })..pairs.len() {
+        if !(pairs[i].val is .Nil) {
+            out.push(pairs[i].key.clone())
+            out.push(pairs[i].val.clone())
+            return out
+        }
+    }
+    out.push(.Nil)
+    out
+}

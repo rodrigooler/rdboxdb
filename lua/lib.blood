@@ -1,0 +1,584 @@
+namespace rdbx.lua
+
+fn arg(args: Vec<V>, i: u64) -> V { if i < args.len() { args[i].clone() } else { .Nil } }
+
+fn bad_arg(name: str, i: u64, want: str) -> LuaError { let n = i + 1; err("bad argument #$n to '$name' ($want expected)") }
+
+fn table_arg(args: Vec<V>, i: u64, name: str) -> u64 fails { LuaError } {
+    let v = arg(args, i)
+    if v is .Table(t) { return t }
+    fail bad_arg(name, i, "table")
+}
+
+fn str_arg(args: Vec<V>, i: u64, name: str) -> Vec<u8> fails { LuaError } {
+    match arg(args, i) {
+        .Str(s) => s.clone(),
+        .Num(n) => rdbx.bytes(rdbx.number14(n)),
+        _ => fail bad_arg(name, i, "string"),
+    }
+}
+
+fn num_arg(args: Vec<V>, i: u64, name: str) -> f64 fails { LuaError } {
+    if to_number(arg(args, i)) is .Some(n) { return n }
+    fail bad_arg(name, i, "number")
+}
+
+fn int_arg(args: Vec<V>, i: u64, name: str, fallback: i64) -> i64 fails { LuaError } {
+    if arg(args, i) is .Nil { return fallback }
+    floor(num_arg(args, i, name)?).to_i64()
+}
+
+fn one(move v: V) -> Vec<V> {
+    let out: Vec<V> = []
+    out.push(move v)
+    out
+}
+
+fn two(move a: V, move b: V) -> Vec<V> {
+    let out: Vec<V> = []
+    out.push(move a)
+    out.push(move b)
+    out
+}
+
+/// A Redis reply as the value `redis.call` returns.
+fn from_reply(mut vm: Vm, r: rdbx.Reply) -> V {
+    match r {
+        .Status(s) => {
+            let t = vm.new_table()
+            vm.set_field(t, "ok", str_value(s))
+            .Table(t)
+        }
+        .Error(s) => {
+            let t = vm.new_table()
+            vm.set_field(t, "err", str_value(s))
+            .Table(t)
+        }
+        .Int(n) => .Num(n.to_f64()),
+        .Bulk(b) => .Str(b.clone()),
+        .Nil | .NilArray | .Block(_) => .Bool(false),
+        .Array(items) => {
+            let values: Vec<V> = []
+            for it in items { values.push(from_reply(mut vm, it)) }
+            .Table(vm.list(move values))
+        }
+    }
+}
+
+/// A script's value as the reply its client receives.
+fn to_reply(vm: Vm, v: V, depth: u64) -> rdbx.Reply {
+    match v {
+        .Nil | .Null | .Func(_) | .Native(_) => .Nil,
+        .Bool(b) => if b { .Int(1) } else { .Nil },
+        .Num(n) => .Int(n.to_i64()),
+        .Str(s) => .Bulk(s.clone()),
+        .Table(t) => {
+            if depth > 64 { return .Error("ERR reply is nested too deeply") }
+            if vm.field(t, "err") is .Str(s) { return .Error(rdbx.text(s)) }
+            if vm.field(t, "ok") is .Str(s) { return .Status(rdbx.text(s)) }
+            let out: Vec<rdbx.Reply> = []
+            loop (i: f64 = 1.0) {
+                let item = vm.get(t, .Num(i))
+                if item is .Nil { break }
+                out.push(to_reply(vm, item, depth + 1))
+                continue(i + 1.0)
+            }
+            .Array(out)
+        }
+    }
+}
+
+fn redis_command(mut vm: Vm, args: Vec<V>) -> V fails { LuaError } {
+    if args.len() == 0 { fail err("Please specify at least one argument for this redis lib call") }
+    let parts: Vec<Vec<u8>> = []
+    for v in args {
+        match v {
+            .Str(s) => parts.push(s.clone()),
+            .Num(n) => parts.push(rdbx.bytes(rdbx.number(n))),
+            _ => fail err("Lua redis lib command arguments must be strings or integers"),
+        }
+    }
+    let r = rdbx.exec(mut vm.db, parts)
+    from_reply(mut vm, r)
+}
+
+fn protected(c: Chunk, mut vm: Vm, args: Vec<V>) -> Vec<V> fails { LuaError } {
+    let rest: Vec<V> = []
+    for i in 1..args.len() { rest.push(args[i].clone()) }
+    let depth = vm.depth
+    let func = arg(args, 0)
+    let out: Vec<V> = []
+    try {
+        let values = call_value(c, mut vm, func, move rest)?
+        out.push(.Bool(true))
+        for v in values { out.push(v.clone()) }
+    } catch {
+        LuaError { value } => {
+            vm.depth = depth
+            out.push(.Bool(false))
+            out.push(value.clone())
+        }
+    }
+    out
+}
+
+/// The 0-based `[from, to)` of Lua's `i, j` string positions.
+fn span(len: u64, i: i64, j: i64) -> (u64, u64) {
+    let n = len.to_i64()
+    let from = if i < 0 { std.num.max(n + i + 1, 1) } else { std.num.max(i, 1) }
+    let to = if j < 0 { n + j + 1 } else { std.num.min(j, n) }
+    if from > to { (0, 0) } else { ((from - 1).to_u64(), to.to_u64()) }
+}
+
+/// Start position of a `find`-style `init`, 0-based.
+fn init_at(len: u64, init: i64) -> u64 {
+    let n = len.to_i64()
+    let at = if init < 0 { std.num.max(n + init, 0) } else { std.num.max(init - 1, 0) }
+    at.to_u64()
+}
+
+fn captured(s: Vec<u8>, m: Match) -> Vec<V> {
+    if m.captures.len() > 0 { m.captures.clone() } else { one(.Str(s.view_of()[m.from..m.to].to_vec())) }
+}
+
+fn plain_find(s: Vec<u8>, p: Vec<u8>, from: u64) -> Option<u64> {
+    if p.len() > s.len() { return .None }
+    for i in from..=s.len() - p.len() {
+        if s.view_of()[i..i + p.len()].to_vec() == p { return .Some(i) }
+    }
+    .None
+}
+
+fn replacement(c: Chunk, mut vm: Vm, s: Vec<u8>, m: Match, repl: V, mut out: Vec<u8>) fails { LuaError } {
+    let whole = s.view_of()[m.from..m.to].to_vec()
+    let caps = captured(s, m)
+    let value: V = match repl {
+        .Str(r) => {
+            let esc: u8 = '%'
+            let zero: u8 = '0'
+            loop (i: u64 = 0) {
+                if i >= r.len() { break }
+                if r[i] == esc && i + 1 < r.len() {
+                    let d = r[i + 1]
+                    if d >= zero && d <= zero + 9 {
+                        let k = (d - zero).to_u64()
+                        if k == 0 { for b in whole { out.push(b) } }
+                        else if k <= caps.len() { for b in display(caps[k - 1]) { out.push(b) } }
+                        else { fail err("invalid capture index") }
+                    } else {
+                        out.push(d)
+                    }
+                    continue(i + 2)
+                }
+                out.push(r[i])
+                continue(i + 1)
+            }
+            return
+        }
+        .Table(t) => vm.get(t, caps[0]),
+        .Func(_) | .Native(_) => {
+            let values = call_value(c, mut vm, repl, caps.clone())?
+            if values.len() > 0 { values[0].clone() } else { .Nil }
+        }
+        _ => fail err("bad argument #3 to 'gsub' (string/function/table expected)"),
+    }
+    match value {
+        .Nil | .Bool(false) => for b in whole { out.push(b) },
+        _ => for b in display(value) { out.push(b) },
+    }
+}
+
+fn gsub(c: Chunk, mut vm: Vm, args: Vec<V>) -> Vec<V> fails { LuaError } {
+    let s = str_arg(args, 0, "gsub")?
+    let p = str_arg(args, 1, "gsub")?
+    let repl = arg(args, 2)
+    let limit = int_arg(args, 3, "gsub", 1_000_000_000)?
+    let caret: u8 = '^'
+    let anchored = p.len() > 0 && p[0] == caret
+    let out: Vec<u8> = []
+    let done = loop (at: u64 = 0, n: i64 = 0) {
+        if n >= limit { break (at, n) }
+        if search(s, p, at)? is .Some(m) {
+            for i in at..m.from { out.push(s[i]) }
+            replacement(c, mut vm, s, m, repl, mut out)?
+            if m.to > m.from {
+                if anchored { break (m.to, n + 1) }
+                continue(m.to, n + 1)
+            }
+            if m.from < s.len() { out.push(s[m.from]) }
+            if anchored || m.from >= s.len() { break (std.num.min(m.from + 1, s.len()), n + 1) }
+            continue(m.from + 1, n + 1)
+        }
+        break (at, n)
+    }
+    for i in done.0..s.len() { out.push(s[i]) }
+    two(.Str(out), .Num(done.1.to_f64()))
+}
+
+fn string_function(c: Chunk, mut vm: Vm, name: str, args: Vec<V>) -> Vec<V> fails { LuaError } {
+    match name {
+        "string.len" => one(.Num(str_arg(args, 0, name)?.len().to_f64())),
+        "string.sub" => {
+            let s = str_arg(args, 0, name)?
+            let bounds = span(s.len(), int_arg(args, 1, name, 1)?, int_arg(args, 2, name, 0 - 1)?)
+            one(.Str(s.view_of()[bounds.0..bounds.1].to_vec()))
+        }
+        "string.byte" => {
+            let s = str_arg(args, 0, name)?
+            let i = int_arg(args, 1, name, 1)?
+            let bounds = span(s.len(), i, int_arg(args, 2, name, i)?)
+            let out: Vec<V> = []
+            for k in bounds.0..bounds.1 { out.push(.Num(s[k].to_f64())) }
+            out
+        }
+        "string.char" => {
+            let out: Vec<u8> = []
+            for i in 0..args.len() {
+                let n = int_arg(args, i, name, 0)?
+                if n < 0 || n > 255 { fail bad_arg(name, i, "byte") }
+                out.push(n.to_u8())
+            }
+            one(.Str(out))
+        }
+        "string.rep" => {
+            let s = str_arg(args, 0, name)?
+            let n = int_arg(args, 1, name, 0)?
+            if n > 0 && s.len() * n.to_u64() > 8_000_000 { fail err("string.rep result too large") }
+            let out: Vec<u8> = []
+            for _ in 0..(std.num.max(n, 0)).to_u64() { for b in s { out.push(b) } }
+            one(.Str(out))
+        }
+        "string.upper" | "string.lower" => {
+            let s = str_arg(args, 0, name)?
+            let out: Vec<u8> = []
+            let a: u8 = if name == "string.upper" { 'a' } else { 'A' }
+            for b in s {
+                if b >= a && b <= a + 25 { out.push(if name == "string.upper" { b - 32 } else { b + 32 }) } else { out.push(b) }
+            }
+            one(.Str(out))
+        }
+        "string.find" => {
+            let s = str_arg(args, 0, name)?
+            let p = str_arg(args, 1, name)?
+            let init = init_at(s.len(), int_arg(args, 2, name, 1)?)
+            if init > s.len() { return one(.Nil) }
+            if truthy(arg(args, 3)) {
+                if plain_find(s, p, init) is .Some(i) { return two(.Num((i + 1).to_f64()), .Num((i + p.len()).to_f64())) }
+                return one(.Nil)
+            }
+            if search(s, p, init)? is .Some(m) {
+                let out = two(.Num((m.from + 1).to_f64()), .Num(m.to.to_f64()))
+                for v in m.captures { out.push(v.clone()) }
+                return out
+            }
+            one(.Nil)
+        }
+        "string.match" => {
+            let s = str_arg(args, 0, name)?
+            let p = str_arg(args, 1, name)?
+            let init = init_at(s.len(), int_arg(args, 2, name, 1)?)
+            if search(s, p, init)? is .Some(m) { captured(s, m) } else { one(.Nil) }
+        }
+        "string.gmatch" => {
+            // Every match up front, walked by the list iterator.
+            let s = str_arg(args, 0, name)?
+            let p = str_arg(args, 1, name)?
+            let found: Vec<V> = []
+            loop (at: u64 = 0) {
+                if at > s.len() { break }
+                if search(s, p, at)? is .Some(m) {
+                    found.push(.Table(vm.list(captured(s, m))))
+                    continue(if m.to > m.from { m.to } else { m.to + 1 })
+                }
+                break
+            }
+            let state = vm.new_table()
+            let list = vm.list(move found)
+            vm.set_field(state, "list", .Table(list))
+            vm.set_field(state, "at", .Num(0.0))
+            two(.Native("gmatch.next"), .Table(state))
+        }
+        "string.gsub" => gsub(c, mut vm, args)?,
+        _ => fail err("'$name' is not implemented by rdboxdb"),
+    }
+}
+
+fn table_length(vm: Vm, t: u64) -> u64 { vm.tables[t].arr.len() }
+
+fn table_insert(mut vm: Vm, args: Vec<V>) fails { LuaError } {
+    let t = table_arg(args, 0, "insert")?
+    let n = table_length(vm, t)
+    if args.len() == 2 {
+        vm.set(t, .Num((n + 1).to_f64()), arg(args, 1))?
+        return
+    }
+    let at = int_arg(args, 1, "insert", 1)?
+    loop (i: i64 = n.to_i64()) {
+        if i < at { break }
+        let v = vm.get(t, .Num(i.to_f64()))
+        vm.set(t, .Num((i + 1).to_f64()), move v)?
+        continue(i - 1)
+    }
+    vm.set(t, .Num(at.to_f64()), arg(args, 2))?
+}
+
+fn table_remove(mut vm: Vm, args: Vec<V>) -> V fails { LuaError } {
+    let t = table_arg(args, 0, "remove")?
+    let n = table_length(vm, t).to_i64()
+    if n == 0 { return .Nil }
+    let at = int_arg(args, 1, "remove", n)?
+    let removed = vm.get(t, .Num(at.to_f64()))
+    loop (i: i64 = at) {
+        if i >= n { break }
+        let v = vm.get(t, .Num((i + 1).to_f64()))
+        vm.set(t, .Num(i.to_f64()), move v)?
+        continue(i + 1)
+    }
+    if at <= n { vm.set(t, .Num(n.to_f64()), .Nil)? }
+    removed
+}
+
+/// Insertion sort, so a Lua comparator can be called between steps.
+fn table_sort(c: Chunk, mut vm: Vm, args: Vec<V>) fails { LuaError } {
+    let t = table_arg(args, 0, "sort")?
+    let by = arg(args, 1)
+    let n = table_length(vm, t)
+    for i in 2..=n {
+        let item = vm.get(t, .Num(i.to_f64()))
+        let at = loop (k: u64 = i - 1) {
+            if k == 0 { break 1 }
+            let other = vm.get(t, .Num(k.to_f64()))
+            let before = if by is .Nil {
+                less(item, other, false)?
+            } else {
+                let values = call_value(c, mut vm, by, two(item.clone(), other.clone()))?
+                values.len() > 0 && truthy(values[0])
+            }
+            if !before { break k + 1 }
+            vm.set(t, .Num((k + 1).to_f64()), other.clone())?
+            continue(k - 1)
+        }
+        vm.set(t, .Num(at.to_f64()), move item)?
+    }
+}
+
+fn unpack(vm: Vm, args: Vec<V>) -> Vec<V> fails { LuaError } {
+    let t = table_arg(args, 0, "unpack")?
+    let from = int_arg(args, 1, "unpack", 1)?
+    let to = int_arg(args, 2, "unpack", table_length(vm, t).to_i64())?
+    if to - from >= 8000 { fail err("too many results to unpack") }
+    let out: Vec<V> = []
+    loop (i: i64 = from) {
+        if i > to { break }
+        out.push(vm.get(t, .Num(i.to_f64())))
+        continue(i + 1)
+    }
+    out
+}
+
+/// Every built-in function, by the name it was registered under.
+pub fn native(c: Chunk, mut vm: Vm, name: str, args: Vec<V>) -> Vec<V> fails { LuaError } {
+    match name {
+        "redis.call" => {
+            let v = redis_command(mut vm, args)?
+            if v is .Table(t) && !(vm.field(t, "err") is .Nil) { fail LuaError { value: v.clone() } }
+            one(move v)
+        }
+        "redis.pcall" => one(redis_command(mut vm, args)?),
+        "redis.error_reply" => {
+            let t = vm.new_table()
+            vm.set_field(t, "err", .Str(str_arg(args, 0, name)?))
+            one(.Table(t))
+        }
+        "redis.status_reply" => {
+            let t = vm.new_table()
+            vm.set_field(t, "ok", .Str(str_arg(args, 0, name)?))
+            one(.Table(t))
+        }
+        "redis.sha1hex" => one(str_value(rdbx.sha_hex(str_arg(args, 0, name)?))),
+        "type" => one(str_value(type_name(arg(args, 0)))),
+        "tostring" => one(.Str(display(arg(args, 0)))),
+        "tonumber" => {
+            if args.len() > 1 { fail err("tonumber with a base is not implemented by rdboxdb") }
+            if to_number(arg(args, 0)) is .Some(n) { one(.Num(n)) } else { one(.Nil) }
+        }
+        "error" => {
+            let v = arg(args, 0)
+            match v {
+                .Str(s) => fail LuaError { value: .Str(rdbx.concat(b"user_script: ", s)) },
+                _ => fail LuaError { value: v.clone() },
+            }
+        }
+        "assert" => {
+            if !truthy(arg(args, 0)) {
+                fail LuaError { value: if args.len() > 1 { arg(args, 1) } else { str_value("assertion failed!") } }
+            }
+            args.clone()
+        }
+        "pcall" => protected(c, mut vm, args)?,
+        "unpack" | "table.unpack" => unpack(vm, args)?,
+        "select" => {
+            if arg(args, 0) is .Str(s) && rdbx.text(s) == "#" { return one(.Num((args.len() - 1).to_f64())) }
+            let n = int_arg(args, 0, name, 1)?
+            let from = if n < 0 { std.num.max(args.len().to_i64() + n, 1) } else { std.num.max(n, 1) }
+            let out: Vec<V> = []
+            for i in from.to_u64()..args.len() { out.push(args[i].clone()) }
+            out
+        }
+        "rawget" => one(vm.get(table_arg(args, 0, name)?, arg(args, 1))),
+        "rawset" => {
+            vm.set(table_arg(args, 0, name)?, arg(args, 1), arg(args, 2))?
+            one(arg(args, 0))
+        }
+        "next" => vm.after(table_arg(args, 0, name)?, arg(args, 1))?,
+        "pairs" => {
+            let t = table_arg(args, 0, name)?
+            let out = two(.Native("next"), .Table(t))
+            out.push(.Nil)
+            out
+        }
+        "ipairs" => {
+            let t = table_arg(args, 0, name)?
+            let out = two(.Native("ipairs.next"), .Table(t))
+            out.push(.Num(0.0))
+            out
+        }
+        "ipairs.next" => {
+            let t = table_arg(args, 0, "ipairs")?
+            let i = num_arg(args, 1, "ipairs")? + 1.0
+            let v = vm.get(t, .Num(i))
+            if v is .Nil { one(.Nil) } else { two(.Num(i), move v) }
+        }
+        "gmatch.next" => {
+            let state = table_arg(args, 0, "gmatch")?
+            let at = if vm.field(state, "at") is .Num(n) { n + 1.0 } else { 1.0 }
+            vm.set_field(state, "at", .Num(at))
+            if vm.field(state, "list") is .Table(list) && vm.get(list, .Num(at)) is .Table(m) {
+                let out: Vec<V> = []
+                for v in vm.tables[m].arr { out.push(v.clone()) }
+                out
+            } else {
+                one(.Nil)
+            }
+        }
+        "table.insert" => {
+            table_insert(mut vm, args)?
+            []
+        }
+        "table.remove" => one(table_remove(mut vm, args)?),
+        "table.getn" => one(.Num(table_length(vm, table_arg(args, 0, name)?).to_f64())),
+        "table.sort" => {
+            table_sort(c, mut vm, args)?
+            []
+        }
+        "table.concat" => {
+            let t = table_arg(args, 0, name)?
+            let sep: Vec<u8> = if arg(args, 1) is .Nil { [] } else { str_arg(args, 1, name)? }
+            let from = int_arg(args, 2, name, 1)?
+            let to = int_arg(args, 3, name, table_length(vm, t).to_i64())?
+            let out: Vec<u8> = []
+            loop (i: i64 = from) {
+                if i > to { break }
+                if i > from { for b in sep { out.push(b) } }
+                for b in concat_part(vm.get(t, .Num(i.to_f64())))? { out.push(b) }
+                continue(i + 1)
+            }
+            one(.Str(out))
+        }
+        "math.floor" => one(.Num(floor(num_arg(args, 0, name)?))),
+        "math.ceil" => one(.Num(0.0 - floor(0.0 - num_arg(args, 0, name)?))),
+        "math.abs" => one(.Num(std.f64.abs(num_arg(args, 0, name)?))),
+        "math.sqrt" => one(.Num(std.f64.sqrt(num_arg(args, 0, name)?))),
+        "math.fmod" => {
+            let x = num_arg(args, 0, name)?
+            let y = num_arg(args, 1, name)?
+            let q = x / y
+            let whole = if q < 0.0 { 0.0 - floor(0.0 - q) } else { floor(q) }
+            one(.Num(x - whole * y))
+        }
+        "math.min" | "math.max" => {
+            let best = num_arg(args, 0, name)?
+            for i in 1..args.len() {
+                let x = num_arg(args, i, name)?
+                if (name == "math.min" && x < best) || (name == "math.max" && x > best) { best = x }
+            }
+            one(.Num(best))
+        }
+        "cjson.encode" => {
+            let out: Vec<u8> = []
+            json_encode(vm, arg(args, 0), mut out, 0)?
+            one(.Str(out))
+        }
+        "cjson.decode" => one(json_decode(mut vm, str_arg(args, 0, name)?)?),
+        "cmsgpack.pack" => {
+            let out: Vec<u8> = []
+            for v in args { msgpack_pack(vm, v, mut out, 0)? }
+            one(.Str(out))
+        }
+        "cmsgpack.unpack" => msgpack_unpack(mut vm, str_arg(args, 0, name)?)?,
+        _ => string_function(c, mut vm, name, args)?,
+    }
+}
+
+fn library(mut vm: Vm, name: str, members: str) -> u64 {
+    let t = vm.new_table()
+    for member in members.split(" ") { vm.set_field(t, member, .Native("$name.$member")) }
+    vm.globals.insert(name.clone(), .Table(t))
+    t
+}
+
+fn globals(mut vm: Vm, keys: Vec<Vec<u8>>, argv: Vec<Vec<u8>>) {
+    for name in "type tostring tonumber error assert pcall unpack select rawget rawset next pairs ipairs".split(" ") {
+        vm.globals.insert(name.clone(), .Native(name.clone()))
+    }
+    let _ = library(mut vm, "redis", "call pcall error_reply status_reply sha1hex")
+    let _ = library(mut vm, "string", "len sub byte char rep upper lower find match gmatch gsub")
+    let _ = library(mut vm, "table", "insert remove getn sort concat unpack")
+    let _ = library(mut vm, "math", "floor ceil abs sqrt fmod min max")
+    let math = vm.globals.lookup("math") ?? .Nil
+    if math is .Table(t) { vm.set_field(t, "huge", .Num(std.f64.INFINITY)) }
+    let json = library(mut vm, "cjson", "encode decode")
+    vm.set_field(json, "null", .Null)
+    let _ = library(mut vm, "cmsgpack", "pack unpack")
+    let key_values: Vec<V> = []
+    for k in keys { key_values.push(.Str(k.clone())) }
+    let arg_values: Vec<V> = []
+    for a in argv { arg_values.push(.Str(a.clone())) }
+    let k = vm.list(move key_values)
+    let a = vm.list(move arg_values)
+    vm.globals.insert("KEYS", .Table(k))
+    vm.globals.insert("ARGV", .Table(a))
+}
+
+fn failure_reply(vm: Vm, value: V, sha: str) -> rdbx.Reply {
+    match value {
+        .Table(t) => if vm.field(t, "err") is .Str(s) { .Error(rdbx.text(s)) } else { .Error("ERR Error running script: f_$sha") },
+        _ => {
+            let msg = rdbx.text(display(value))
+            .Error("ERR Error running script (call to f_$sha): $msg")
+        }
+    }
+}
+
+/// Runs one `EVAL`; writes made before an error stay, as in Redis.
+pub fn run(mut db: rdbx.Db, source: Vec<u8>, keys: Vec<Vec<u8>>, argv: Vec<Vec<u8>>, sha: str) -> rdbx.Reply {
+    let chunk = try {
+        parse(source)?
+    } catch {
+        LuaError { value } => {
+            let msg = rdbx.text(display(value))
+            return .Error("ERR Error compiling script (new function): $msg")
+        }
+    }
+    let vm = Vm { db: rdbx.Db.new(), tables: [], funcs: [], scopes: [], globals: Map.new(), steps: 0, depth: 0 }
+    std.mem.swap(mut db, mut vm.db)
+    globals(mut vm, keys, argv)
+    let reply = try {
+        let v = execute(chunk, mut vm)?
+        to_reply(vm, v, 0)
+    } catch {
+        LuaError { value } => failure_reply(vm, value, sha),
+    }
+    std.mem.swap(mut db, mut vm.db)
+    reply
+}
