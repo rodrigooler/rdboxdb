@@ -1,0 +1,104 @@
+flushall
+xgroup create s g $
+xgroup create s g $ mkstream
+xgroup create s g 0
+xlen s
+xadd s 1-1 a 1
+xadd s 2-1 a 2
+xadd s 3-1 a 3
+xreadgroup group g alice count 2 streams s >
+xpending s g
+xreadgroup group g bob streams s >
+xreadgroup group g bob streams s >
+xreadgroup group g bob block 20 streams s >
+xpending s g
+xreadgroup group g alice streams s 0
+xreadgroup group g alice count 1 streams s 1-1
+xreadgroup group g carol streams s 0
+xack s g 1-1 9-9
+xack s g 1-1
+xack s nope 2-1
+xack nokey g 2-1
+xack s g bad
+xdel s 2-1
+xreadgroup group g alice streams s 0
+xpending s g - + 0
+xclaim s g bob 0 2-1
+xpending s g
+xclaim s g bob 0 3-1
+xclaim s g bob 100000 3-1
+xclaim s g dan 0 1-1
+xclaim s g dan 0 1-1 force justid
+xclaim s g dan 0 3-1 justid
+eval "local r = redis.call('xpending', 's', 'g', '-', '+', 10); local o = {}; for i = 1, #r do o[#o+1] = r[i][1] .. ' ' .. r[i][2] .. ' ' .. r[i][4] end; return o" 0
+eval "local r = redis.call('xpending', 's', 'g', 'idle', 100000, '-', '+', 10); return #r" 0
+eval "local r = redis.call('xpending', 's', 'g', '(1-1', '+', 10, 'dan'); return #r" 0
+xautoclaim s g erin 0 0
+xautoclaim s g erin 0 0 count 1 justid
+xautoclaim s g erin 100000 0
+xautoclaim s g erin 0 (1-1 justid
+xautoclaim s g erin x 0
+xautoclaim s g erin 0 0 count 0
+xinfo consumers s nope
+eval "local r = redis.call('xinfo', 'consumers', 's', 'g'); local o = {}; for i = 1, #r do o[#o+1] = r[i][2] .. ' ' .. r[i][4] end; return o" 0
+xinfo groups s
+eval "local r = redis.call('xinfo', 'stream', 's'); local o = {}; for i = 1, #r, 2 do if not string.find(r[i], 'idmp') and not string.find(r[i], 'ids') and not string.find(r[i], 'radix') then o[#o+1] = r[i]; o[#o+1] = r[i+1] end end; return o" 0
+xinfo stream nokey
+xinfo groups nokey
+xgroup create s g2 1-1
+xgroup create s g3 1-1 entriesread 1
+xinfo groups s
+xgroup setid s g2 $
+xinfo groups s
+xgroup setid s g2 0
+xreadgroup group g2 z noack streams s >
+xpending s g2
+xinfo groups s
+xgroup createconsumer s g2 y
+xgroup createconsumer s g2 y
+xgroup delconsumer s g2 y
+xgroup delconsumer s g dan
+xgroup delconsumer s g nobody
+xpending s g
+xgroup destroy s g3
+xgroup destroy s g3
+xgroup setid s nope 0
+xgroup createconsumer s nope y
+xgroup create nokey g $
+xgroup nope s g
+xreadgroup group nope c streams s >
+xreadgroup group g c streams nokey >
+xreadgroup group g c streams s $
+xreadgroup group g c streams s
+xpending s nope
+xclaim s nope c 0 1-1
+xrange s (1-1 +
+xrange s - (3-1
+xrevrange s (3-1 -
+xsetid s 1-0
+xsetid s 10-0
+xadd s 9-0 a b
+xsetid s 20-0 entriesadded 1
+xsetid s 20-0 entriesadded 50 maxdeletedid 5-0
+xinfo groups s
+xsetid nokey 1-1
+xadd t 1-1 a 1
+xadd t 2-2 a 2
+xadd t 3-3 a 3
+xadd t minid 2 4-4 a 4
+xrange t - +
+xtrim t minid = 4
+xlen t
+xadd d 1-1 a 1
+xadd d 2-1 a 2
+xadd d 3-1 a 3
+xgroup create d g 0
+xreadgroup group g c count 2 streams d >
+xackdel d g ids 2 1-1 9-9
+xackdel d g acked ids 1 2-1
+xdelex d ids 2 2-1 3-1
+xlen d
+xadd d 4-1 a 4
+xdelex d acked ids 1 4-1
+xdelex d delref ids 1 4-1
+xackdel d g ids 1 1-1

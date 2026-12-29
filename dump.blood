@@ -62,13 +62,13 @@ pub fn dump(item: Item) -> Vec<u8> {
         let groups = item.groups.values_view()
         for i in 0..names.len() {
             put(mut out, names[i])
-            put_group(mut out, groups[i])
+            dump_group(mut out, groups[i])
         }
     }
     out
 }
 
-fn put_group(mut out: Vec<u8>, g: Group) {
+fn dump_group(mut out: Vec<u8>, g: Group) {
     put_n(mut out, g.last_ms)
     put_n(mut out, g.last_seq)
     put(mut out, bytes("${g.read}"))
