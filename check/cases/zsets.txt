@@ -1,0 +1,63 @@
+flushall
+zadd z 0 a 0 b 0 c 0 d 0 e
+zrangebylex z - +
+zrangebylex z [b (d
+zrangebylex z (a [c limit 1 5
+zrevrangebylex z + -
+zrevrangebylex z [d [b limit 0 2
+zrange z [b [d bylex
+zrange z [d [b bylex rev
+zrange z (b + bylex limit 1 2
+zrange z - + bylex withscores
+zrange z 0 1 limit 0 1
+zlexcount z - +
+zlexcount z [b (c
+zlexcount z b c
+zrangebylex nope - +
+zremrangebylex z [a (c
+zrange z 0 -1
+zadd a 1 x 2 y 3 z
+zadd b 10 y 20 z 30 w
+sadd s x w
+zunion 2 a b withscores
+zunion 3 a b s weights 2 1 100 aggregate max withscores
+zinter 2 a b withscores
+zinter 2 a b aggregate min withscores
+zinter 2 a s
+zdiff 2 a b withscores
+zdiff 2 b a
+zunionstore d 2 a b
+zrange d 0 -1 withscores
+zinterstore d 2 a b weights 1 0
+zrange d 0 -1 withscores
+zdiffstore d 2 a a
+exists d
+zintercard 2 a b
+zintercard 2 a b limit 1
+zunion 0 a
+zunion 3 a b
+zunion 2 a b weights 1 x
+zdiff 2 a b weights 1 1
+zunionstore d 2 a b withscores
+set str v
+zunion 2 a str
+zrangestore r a 0 -1
+zrange r 0 -1 withscores
+zrangestore r a 2 3 byscore
+zrange r 0 -1
+zrangestore r a 0 1 rev
+zrange r 0 -1 withscores
+zrangestore r a 100 200 byscore
+exists r
+zadd solo 5 q
+zrandmember solo
+zrandmember solo 3 withscores
+zrandmember solo -3
+zrandmember nope
+zrandmember nope 2
+zmpop 2 nope a min
+zmpop 2 nope a max count 2
+zmpop 1 nope min
+zmpop 1 a mid
+bzmpop 0.05 1 nope min
+bzmpop 1 2 nope b min count 2

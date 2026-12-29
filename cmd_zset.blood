@@ -72,11 +72,37 @@ fn z_reply(items: Vec<ZItem>, scores: bool) -> Reply {
     if scores { .Pairs(out) } else { .Array(out) }
 }
 
+struct Selected { items: Vec<ZItem>, scores: bool }
+
+/// Where a `-`, `+`, `[m` or `(m` bound cuts a same-score set: how many members come before it.
+fn lex_cut(items: Vec<ZItem>, b: Vec<u8>, upper_end: bool) -> u64 fails { CmdError } {
+    let bad = CmdError { msg: "ERR min or max not valid string range item" }
+    if b.len() == 1 && b[0] == 45 { return 0 }
+    if b.len() == 1 && b[0] == 43 { return items.len() }
+    if b.len() == 0 || (b[0] != 91 && b[0] != 40) { fail bad }
+    let member = b.view_of()[1..].to_vec()
+    // An inclusive upper bound and an exclusive lower one both take `member` along.
+    let ties = (b[0] == 91) == upper_end
+    let n: u64 = 0
+    for it in items {
+        let o = it.member.cmp(member)
+        if o is .Less || (ties && o is .Equal) { n += 1 }
+    }
+    n
+}
+
+/// The ranks `[from, to)` between two lex bounds.
+fn z_lex(mut db: Db, key: Vec<u8>, lo: Vec<u8>, hi: Vec<u8>) -> (u64, u64) fails { CmdError } {
+    let items = z_slice(mut db, key, 0, std.u64.MAX)?
+    let from = lex_cut(items, lo, false)?
+    (from, std.num.max(from, lex_cut(items, hi, true)?))
+}
+
 /// `ZRANGE` and the legacy `ZREVRANGE`, `ZRANGEBYSCORE` and `ZREVRANGEBYSCORE` forms of it.
-fn z_range(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
-    need(a, 4)?
-    let rev = name == "ZREVRANGE" || name == "ZREVRANGEBYSCORE"
+fn z_range(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Selected fails { CmdError } {
+    let rev = name == "ZREVRANGE" || name == "ZREVRANGEBYSCORE" || name == "ZREVRANGEBYLEX"
     let by_score = name == "ZRANGEBYSCORE" || name == "ZREVRANGEBYSCORE"
+    let by_lex = name == "ZRANGEBYLEX" || name == "ZREVRANGEBYLEX"
     let scores = false
     let offset: i64 = 0
     let count: i64 = 0 - 1
@@ -84,9 +110,10 @@ fn z_range(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     loop (i: u64 = 4) {
         if i >= a.len() { break }
         let opt = upper(a[i])
-        if opt == "WITHSCORES" { scores = true; continue(i + 1) }
+        if opt == "WITHSCORES" && !name.ends_with("BYLEX") { scores = true; continue(i + 1) }
         if opt == "REV" && name == "ZRANGE" { rev = true; continue(i + 1) }
         if opt == "BYSCORE" && name == "ZRANGE" { by_score = true; continue(i + 1) }
+        if opt == "BYLEX" && name == "ZRANGE" { by_lex = true; continue(i + 1) }
         if opt == "LIMIT" && i + 2 < a.len() {
             offset = int(a[i + 1])?
             count = int(a[i + 2])?
@@ -95,12 +122,17 @@ fn z_range(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         }
         fail syntax()
     }
-    if limited && !by_score { fail syntax() }
+    if limited && !by_score && !by_lex { fail CmdError { msg: "ERR syntax error, LIMIT is only supported in combination with either BYSCORE or BYLEX" } }
+    if by_lex && scores { fail CmdError { msg: "ERR syntax error, WITHSCORES not supported in combination with BYLEX" } }
     let span: (u64, u64) = (0, 0)
-    if by_score {
-        let lo = bound(a[if rev { 3 } else { 2 }])?
-        let hi = bound(a[if rev { 2 } else { 3 }])?
-        let found = z_between(mut db, a[1], lo, hi)?
+    if by_score || by_lex {
+        let low = a[if rev { 3 } else { 2 }].clone()
+        let high = a[if rev { 2 } else { 3 }].clone()
+        let found = if by_lex {
+            z_lex(mut db, a[1], low, high)?
+        } else {
+            z_between(mut db, a[1], bound(low)?, bound(high)?)?
+        }
         let size = found.1 - found.0
         if offset >= 0 && offset.to_u64() < size {
             let skip = offset.to_u64()
@@ -112,7 +144,7 @@ fn z_range(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     }
     let items = z_slice(mut db, a[1], span.0, span.1)?
     if rev { items = reversed(items) }
-    z_reply(items, scores)
+    Selected { items, scores }
 }
 
 fn z_add(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
@@ -212,7 +244,10 @@ pub fn zset_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             let got = z_between(mut db, key, bound(a[2])?, bound(a[3])?)?
             .Int((got.1 - got.0).to_i64())
         }
-        "ZRANGE" | "ZREVRANGE" | "ZRANGEBYSCORE" | "ZREVRANGEBYSCORE" => z_range(mut db, name, a)?,
+        "ZRANGE" | "ZREVRANGE" | "ZRANGEBYSCORE" | "ZREVRANGEBYSCORE" | "ZRANGEBYLEX" | "ZREVRANGEBYLEX" => {
+            let got = z_range(mut db, name, a)?
+            z_reply(got.items, got.scores)
+        }
         "ZRANK" | "ZREVRANK" => {
             need(a, 3)?
             if z_score(mut db, key, a[2])? is .Some(score) {
@@ -233,9 +268,14 @@ pub fn zset_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             for k in 2..a.len() { members.push(a[k].clone()) }
             .Int(z_delete(mut db, key, members)?)
         }
-        "ZREMRANGEBYSCORE" | "ZREMRANGEBYRANK" => {
-            need(a, 4)?
-            let span = if name == "ZREMRANGEBYSCORE" {
+        "ZLEXCOUNT" => {
+            let got = z_lex(mut db, key, a[2], a[3])?
+            .Int((got.1 - got.0).to_i64())
+        }
+        "ZREMRANGEBYSCORE" | "ZREMRANGEBYRANK" | "ZREMRANGEBYLEX" => {
+            let span = if name == "ZREMRANGEBYLEX" {
+                z_lex(mut db, key, a[2], a[3])?
+            } else if name == "ZREMRANGEBYSCORE" {
                 z_between(mut db, key, bound(a[2])?, bound(a[3])?)?
             } else {
                 z_by_rank(mut db, key, int(a[2])?, int(a[3])?, false)?
@@ -277,6 +317,144 @@ pub fn zset_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             }
             scan_page(move flat)
         }
+        "ZRANGESTORE" => {
+            let args: Vec<Vec<u8>> = []
+            for i in 1..a.len() { args.push(a[i].clone()) }
+            for i in 4..args.len() { if upper(args[i]) == "WITHSCORES" { fail syntax() } }
+            let got = z_range(mut db, "ZRANGE", args)?
+            store_zset(mut db, a[1], got.items)
+        }
+        "ZUNION" | "ZINTER" | "ZDIFF" | "ZUNIONSTORE" | "ZINTERSTORE" | "ZDIFFSTORE" | "ZINTERCARD" => z_combine(mut db, name, a)?,
+        "ZRANDMEMBER" => {
+            if a.len() > 4 { fail syntax() }
+            let scores = a.len() == 4
+            if scores && upper(a[3]) != "WITHSCORES" { fail syntax() }
+            let count: i64 = if a.len() > 2 { int(a[2])? } else { 1 }
+            let items = z_slice(mut db, key, 0, std.u64.MAX)?
+            if a.len() == 2 { return if items.len() == 0 { .Nil } else { .Bulk(items[db.random() % items.len()].member.clone()) } }
+            let out: Vec<ZItem> = []
+            for i in picks(mut db, items.len(), count)? { out.push(items[i].clone()) }
+            z_reply(out, scores)
+        }
+        "ZMPOP" | "BZMPOP" => {
+            let blocking = name == "BZMPOP"
+            let wait = if blocking { timeout_ms(a[1])? } else { 0 }
+            let m = mpop_args(a, if blocking { 2 } else { 1 }, "MIN", "MAX")?
+            for k in m.first..m.first + m.keys {
+                if z_len(mut db, a[k])? == 0 { continue }
+                let taken: Vec<Reply> = []
+                for it in z_pop(mut db, a[k], m.end == "MAX", m.count)? {
+                    let pair: Vec<Reply> = []
+                    pair.push(.Bulk(it.member.clone()))
+                    pair.push(.Double(it.score))
+                    taken.push(.Array(pair))
+                }
+                let out: Vec<Reply> = []
+                out.push(.Bulk(a[k].clone()))
+                out.push(.Array(taken))
+                return .Array(out)
+            }
+            if blocking { .Block(wait) } else { .NilArray }
+        }
         _ => fail missing(name),
     }
+}
+
+fn store_zset(mut db: Db, key: Vec<u8>, items: Vec<ZItem>) -> Reply {
+    if items.len() == 0 {
+        let _ = db.remove_key(key)
+    } else {
+        let item = Item.new(T_ZSET)
+        for it in items { item.zset.put(it.member, it.score) }
+        db.place(key, move item)
+    }
+    .Int(items.len().to_i64())
+}
+
+/// A source of `ZUNION` and friends: a sorted set, or a set whose members score 1.
+fn weighted(mut db: Db, key: Vec<u8>) -> Map<Vec<u8>, f64> fails { CmdError } {
+    let out: Map<Vec<u8>, f64> = Map.new()
+    let kind = db.kind(key)
+    if kind == T_ZSET && db.zsets.get_view(key) is .Some(z) {
+        for it in z.range(0, z.len()) { out.insert(it.member.clone(), it.score) }
+    } else if kind == T_SET && db.sets.get_view(key) is .Some(s) {
+        for m in s.keys_view() { out.insert(m.clone(), 1.0) }
+    } else if kind != T_NONE {
+        fail CmdError { msg: "WRONGTYPE Operation against a key holding the wrong kind of value" }
+    }
+    out
+}
+
+/// Redis turns the `nan` of `0 * inf` and `inf - inf` into 0.
+fn finite(x: f64) -> f64 { if x != x { 0.0 } else { x } }
+
+fn z_combine(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    let store = name.ends_with("STORE")
+    let card = name == "ZINTERCARD"
+    let union = name.starts_with("ZUNION")
+    let diff = name.starts_with("ZDIFF")
+    let at: u64 = if store { 2 } else { 1 }
+    let n = try { std.num.parse_i64(text(a[at]))? } catch { _ => fail not_int() }
+    if n <= 0 {
+        let low = std.text.lower(name)
+        fail CmdError { msg: "ERR at least 1 input key is needed for '$low' command" }
+    }
+    let count = n.to_u64()
+    if count > a.len() - at - 1 { fail syntax() }
+    let weights: Vec<f64> = Vec.filled(count, 1.0)
+    let aggregate = "SUM"
+    let scores = false
+    let limit = std.u64.MAX
+    if card {
+        limit = limit_after(a, at + 1 + count)?
+    } else {
+        loop (i: u64 = at + 1 + count) {
+            if i >= a.len() { break }
+            let opt = upper(a[i])
+            if opt == "WEIGHTS" && !diff && i + count < a.len() {
+                for k in 0..count {
+                    weights[k] = try { float(a[i + 1 + k])? } catch { _ => fail CmdError { msg: "ERR weight value is not a float" } }
+                }
+                continue(i + 1 + count)
+            }
+            if opt == "AGGREGATE" && !diff && i + 1 < a.len() {
+                aggregate = upper(a[i + 1])
+                if aggregate != "SUM" && aggregate != "MIN" && aggregate != "MAX" { fail syntax() }
+                continue(i + 2)
+            }
+            if opt == "WITHSCORES" && !store {
+                scores = true
+                continue(i + 1)
+            }
+            fail syntax()
+        }
+    }
+    let acc = weighted(mut db, a[at + 1])?
+    let result: Map<Vec<u8>, f64> = Map.new()
+    for m in acc.keys_view() { result.insert(m.clone(), finite((acc.lookup(m) ?? 0.0) * weights[0])) }
+    for k in 1..count {
+        let other = weighted(mut db, a[at + 1 + k])?
+        let next: Map<Vec<u8>, f64> = Map.new()
+        for m in result.keys_view() {
+            let have = result.lookup(m) ?? 0.0
+            if other.lookup(m) is .Some(v) {
+                let w = finite(v * weights[k])
+                let joined = if aggregate == "SUM" { finite(have + w) } else if aggregate == "MIN" { std.f64.min(have, w) } else { std.f64.max(have, w) }
+                if !diff { next.insert(m.clone(), joined) }
+            } else if union || diff {
+                next.insert(m.clone(), have)
+            }
+        }
+        if union {
+            for m in other.keys_view() {
+                if !result.contains(m) { next.insert(m.clone(), finite((other.lookup(m) ?? 0.0) * weights[k])) }
+            }
+        }
+        result = move next
+    }
+    if card { return .Int(std.num.min(result.len(), limit).to_i64()) }
+    let sorted = ZSet.new()
+    for m in result.keys_view() { sorted.put(m, result.lookup(m) ?? 0.0) }
+    let items = sorted.range(0, sorted.len())
+    if store { store_zset(mut db, a[1], items) } else { z_reply(items, scores) }
 }
