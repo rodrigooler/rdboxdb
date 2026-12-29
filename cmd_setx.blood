@@ -1,0 +1,104 @@
+namespace rdbx
+
+fn members(mut db: Db, key: Vec<u8>) -> Map<Vec<u8>, bool> fails { CmdError } {
+    if db.expect(key, T_SET)? && db.sets.get_view(key) is .Some(s) {
+        let out: Map<Vec<u8>, bool> = Map.new()
+        for m in s.keys_view() { out.insert(m.clone(), true) }
+        return out
+    }
+    Map.new()
+}
+
+/// `inter`, `union` or `diff` of the sets at `a[from..to]`.
+fn combine(mut db: Db, op: str, a: Vec<Vec<u8>>, from: u64, to: u64) -> Vec<Vec<u8>> fails { CmdError } {
+    let sets: Vec<Map<Vec<u8>, bool>> = []
+    for i in from..to { sets.push(members(mut db, a[i])?) }
+    let out: Vec<Vec<u8>> = []
+    if op == "UNION" {
+        let seen: Map<Vec<u8>, bool> = Map.new()
+        for i in 0..sets.len() {
+            for m in sets[i].keys_view() {
+                if !seen.contains(m) {
+                    seen.insert(m.clone(), true)
+                    out.push(m.clone())
+                }
+            }
+        }
+        return out
+    }
+    let want = op == "INTER"
+    for m in sets[0].keys_view() {
+        let keep = true
+        for i in 1..sets.len() { if sets[i].contains(m) != want { keep = false } }
+        if keep { out.push(m.clone()) }
+    }
+    out
+}
+
+fn store_set(mut db: Db, key: Vec<u8>, items: Vec<Vec<u8>>) -> Reply {
+    if items.len() == 0 {
+        let _ = db.remove_key(key)
+    } else {
+        let item = Item.new(T_SET)
+        for m in items { let _ = item.set.put(m.clone(), true) }
+        db.place(key, move item)
+    }
+    .Int(items.len().to_i64())
+}
+
+/// `numkeys key... [LIMIT n]` starting at `at`.
+pub fn num_keys(a: Vec<Vec<u8>>, at: u64) -> u64 fails { CmdError } {
+    let n = try { std.num.parse_i64(text(a[at]))? } catch { _ => fail CmdError { msg: "ERR numkeys should be greater than 0" } }
+    if n <= 0 { fail CmdError { msg: "ERR numkeys should be greater than 0" } }
+    if n.to_u64() > a.len() - at - 1 { fail CmdError { msg: "ERR Number of keys can't be greater than number of args" } }
+    n.to_u64()
+}
+
+pub fn limit_after(a: Vec<Vec<u8>>, at: u64) -> u64 fails { CmdError } {
+    if at == a.len() { return std.u64.MAX }
+    if at + 2 != a.len() || upper(a[at]) != "LIMIT" { fail syntax() }
+    let n = int(a[at + 1])?
+    if n < 0 { fail CmdError { msg: "ERR LIMIT can't be negative" } }
+    if n == 0 { std.u64.MAX } else { n.to_u64() }
+}
+
+pub fn set_extra_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    match name {
+        "SINTER" | "SUNION" | "SDIFF" => .Set(bulk_list(combine(mut db, text(bytes(name).view_of()[1..]), a, 1, a.len())?)),
+        "SINTERSTORE" => store_set(mut db, a[1], combine(mut db, "INTER", a, 2, a.len())?),
+        "SUNIONSTORE" => store_set(mut db, a[1], combine(mut db, "UNION", a, 2, a.len())?),
+        "SDIFFSTORE" => store_set(mut db, a[1], combine(mut db, "DIFF", a, 2, a.len())?),
+        "SINTERCARD" | "SUNIONCARD" | "SDIFFCARD" => {
+            let n = num_keys(a, 1)?
+            let limit = limit_after(a, 2 + n)?
+            let op = if name == "SINTERCARD" { "INTER" } else if name == "SUNIONCARD" { "UNION" } else { "DIFF" }
+            let got = combine(mut db, op, a, 2, 2 + n)?
+            .Int(std.num.min(got.len(), limit).to_i64())
+        }
+        "SMOVE" => {
+            let _ = db.expect(a[2], T_SET)?
+            let from = members(mut db, a[1])?
+            if !from.contains(a[3]) { return .Int(0) }
+            if a[1] == a[2] { return .Int(1) }
+            let drop: Vec<Vec<u8>> = []
+            drop.push(a[3].clone())
+            let _ = set_drop(mut db, a[1], drop)?
+            let i = db.open(a[2], T_SET)?
+            let all = db.sets.values_view_mut()
+            let _ = set_put(mut all[i], a[3])
+            .Int(1)
+        }
+        "SRANDMEMBER" => {
+            if a.len() > 3 { fail syntax() }
+            let count: i64 = if a.len() > 2 { int(a[2])? } else { 1 }
+            let names: Vec<Vec<u8>> = []
+            let found = members(mut db, a[1])?
+            for m in found.keys_view() { names.push(m.clone()) }
+            if a.len() == 2 { return if names.len() == 0 { .Nil } else { .Bulk(names[db.random() % names.len()].clone()) } }
+            let out: Vec<Vec<u8>> = []
+            for i in picks(mut db, names.len(), count)? { out.push(names[i].clone()) }
+            bulks(out)
+        }
+        _ => fail missing(name),
+    }
+}

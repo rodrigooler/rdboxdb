@@ -268,17 +268,14 @@ pub fn zset_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             .Block(if ms == 0 && secs > 0.0 { 1 } else { ms })
         }
         "ZSCAN" => {
-            need(a, 3)?
-            if a.len() > 3 && !(a.len() == 5 && upper(a[3]) == "COUNT") { fail missing("ZSCAN with MATCH") }
-            let page: Vec<Reply> = []
-            page.push(.Bulk(bytes("0")))
+            let opts = scan_options(a, 2)?
             let flat: Vec<Reply> = []
             for it in z_slice(mut db, key, 0, std.u64.MAX)? {
+                if !glob(opts.pattern, it.member) { continue }
                 flat.push(.Bulk(it.member.clone()))
                 flat.push(.Bulk(bytes(number(it.score))))
             }
-            page.push(.Array(flat))
-            .Array(page)
+            scan_page(move flat)
         }
         _ => fail missing(name),
     }

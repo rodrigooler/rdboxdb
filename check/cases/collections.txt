@@ -1,0 +1,125 @@
+flushall
+hset h a 1 b 2 c 3
+hexpire h 100 fields 2 a nope
+httl h fields 3 a b nope
+hpttl nokey fields 1 a
+hexpire h 100 nx fields 1 a
+hexpire h 200 xx fields 2 a b
+hexpire h 50 gt fields 1 a
+hexpire h 50 lt fields 1 a
+hpersist h fields 3 a b nope
+hexpireat h 9999999999 fields 1 a
+hexpiretime h fields 1 a
+hpexpiretime h fields 1 a
+hset h a 5
+httl h fields 1 a
+hexpire h 100 fields 1 a
+hincrby h a 1
+httl h fields 1 a
+object encoding h
+hexpire h 0 fields 1 c
+hexists h c
+hexpire nokey 10 fields 2 a b
+hexpire h 10 fields 2 a
+hexpire h 10 x
+httl h fields 0
+eval "redis.call('hset', 'hx', 'f', 'v', 'g', 'w'); return redis.call('hpexpire', 'hx', 1, 'fields', 1, 'f')" 0
+echo wait-for-expiry-0123456789
+blpop nothing 0.1
+hgetall hx
+hlen hx
+hset g a 1 b 2
+hgetex g ex 100 fields 2 a nope
+httl g fields 1 a
+hgetex g persist fields 1 a
+httl g fields 1 a
+hgetex g fields 1 b
+hgetdel g fields 2 a nope
+hgetall g
+hgetdel g fields 1 b
+exists g
+hsetex s fields 2 x 1 y 2
+hsetex s fnx fields 2 x 9 z 3
+hsetex s fxx ex 100 fields 1 x 9
+httl s fields 2 x y
+hsetex s keepttl fields 1 x 8
+httl s fields 1 x
+hsetex s fields 1 x 7
+httl s fields 1 x
+hgetall s
+hset one f v
+hrandfield one
+hrandfield one 5 withvalues
+hrandfield one -3
+hrandfield nope
+hrandfield nope 2
+hset big aa 1 ab 2 b 3
+hscan big 0 match a*
+hscan big 0 match a* count 10 novalues
+rpush l a b c
+lpushx l z y
+rpushx l w
+lpushx nope 1
+rpushx nope 1
+exists nope
+lrange l 0 -1
+linsert l before a A
+linsert l after c C
+linsert l after nope X
+linsert nope before a b
+linsert l middle a b
+lrange l 0 -1
+rpush p a b c 1 2 3 c c
+lpos p c
+lpos p c rank 2
+lpos p c rank -1
+lpos p c count 0
+lpos p c rank -2 count 2
+lpos p c maxlen 2
+lpos p c count 0 maxlen 7
+lpos p z
+lpos p z count 1
+lpos p c rank 0
+lmpop 2 nope p left
+lmpop 2 nope p right count 3
+lmpop 1 nope left
+lmpop 0 p left
+lmpop 1 p left count 0
+blmpop 0.05 1 nope left
+blmpop 1 2 nope p left count 2
+sadd s1 a b c d
+sadd s2 c
+sadd s3 a c e
+sinter s1 s2 s3
+sunion s1 s2 s3
+sdiff s1 s2 s3
+sinter s1 nope
+sunion nope
+sinterstore d s1 s3
+smembers d
+sunionstore d s1 s3
+scard d
+sdiffstore d s1 s1
+exists d
+sintercard 2 s1 s3
+sintercard 2 s1 s3 limit 1
+sintercard 3 s1 s3
+sunioncard 2 s1 s3
+sdiffcard 2 s1 s3
+sintercard 2 s1 s3 limit -1
+smove s1 s2 a
+smove s1 s2 nope
+smove nope s2 a
+sismember s2 a
+set str x
+smove s1 str b
+sadd solo q
+srandmember solo
+srandmember solo 3
+srandmember solo -3
+srandmember nope
+srandmember nope 2
+sscan s3 0 match [ae]
+zadd zz 1 aa 2 ab 3 b
+zscan zz 0 match a*
+zscan zz 0 noscores

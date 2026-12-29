@@ -1,0 +1,134 @@
+namespace rdbx
+
+/// `LMPOP`/`BLMPOP` and `ZMPOP`/`BZMPOP` share `numkeys key... <where> [COUNT n]`.
+pub struct MPop {
+    first: u64
+    keys: u64
+    end: str
+    count: i64
+}
+
+pub fn mpop_args(a: Vec<Vec<u8>>, at: u64, left: str, right: str) -> MPop fails { CmdError } {
+    let n = num_keys(a, at)?
+    let i = at + 1 + n
+    if i >= a.len() { fail syntax() }
+    let end = upper(a[i])
+    if end != left && end != right { fail syntax() }
+    let count: i64 = 1
+    if i + 1 < a.len() {
+        if i + 3 != a.len() || upper(a[i + 1]) != "COUNT" { fail syntax() }
+        count = try { std.num.parse_i64(text(a[i + 2]))? } catch { _ => 0 }
+        if count <= 0 { fail CmdError { msg: "ERR count should be greater than 0" } }
+    }
+    MPop { first: at + 1, keys: n, end, count }
+}
+
+fn pop_first(mut db: Db, a: Vec<Vec<u8>>, m: MPop) -> Option<Reply> fails { CmdError } {
+    for k in m.first..m.first + m.keys {
+        if !db.expect(a[k], T_LIST)? { continue }
+        let out: Vec<Reply> = []
+        loop (n: i64 = 0) {
+            if n >= m.count { break }
+            if list_pop(mut db, a[k], m.end == "LEFT")? is .Some(v) { out.push(.Bulk(v.clone())) } else { break }
+            continue(n + 1)
+        }
+        let pair: Vec<Reply> = []
+        pair.push(.Bulk(a[k].clone()))
+        pair.push(.Array(out))
+        return Option<Reply>.Some(.Array(pair))
+    }
+    .None
+}
+
+fn push_existing(mut db: Db, a: Vec<Vec<u8>>, left: bool) -> Reply fails { CmdError } {
+    if !db.expect(a[1], T_LIST)? { return .Int(0) }
+    let i = db.open(a[1], T_LIST)?
+    let all = db.lists.values_view_mut()
+    for k in 2..a.len() {
+        if left { all[i].push_front(a[k].clone()) } else { all[i].push_back(a[k].clone()) }
+    }
+    .Int(all[i].len().to_i64())
+}
+
+fn insert(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    let side = upper(a[2])
+    if side != "BEFORE" && side != "AFTER" { fail syntax() }
+    if !db.expect(a[1], T_LIST)? { return .Int(0) }
+    let items = list_range(mut db, a[1], 0, 0 - 1)?
+    let at = loop (i: u64 = 0) {
+        if i >= items.len() { return .Int(0 - 1) }
+        if items[i] == a[3] { break if side == "BEFORE" { i } else { i + 1 } }
+        continue(i + 1)
+    }
+    let next: Vec<Vec<u8>> = []
+    for i in 0..=items.len() {
+        if i == at { next.push(a[4].clone()) }
+        if i < items.len() { next.push(items[i].clone()) }
+    }
+    list_fill(mut db, a[1], next)?
+    .Int((items.len() + 1).to_i64())
+}
+
+/// `LPOS key element [RANK r] [COUNT n] [MAXLEN m]`.
+fn position(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    let rank: i64 = 1
+    let count: i64 = 1
+    let many = false
+    let maxlen: i64 = 0
+    loop (i: u64 = 3) {
+        if i >= a.len() { break }
+        let opt = upper(a[i])
+        if i + 1 >= a.len() { fail syntax() }
+        let n = int(a[i + 1])?
+        if opt == "RANK" {
+            if n == 0 { fail CmdError { msg: "ERR RANK can't be zero: use 1 to start from the first match, 2 from the second ... or use negative to start from the end of the list" } }
+            rank = n
+        } else if opt == "COUNT" {
+            if n < 0 { fail CmdError { msg: "ERR COUNT can't be negative" } }
+            count = n
+            many = true
+        } else if opt == "MAXLEN" {
+            if n < 0 { fail CmdError { msg: "ERR MAXLEN can't be negative" } }
+            maxlen = n
+        } else {
+            fail syntax()
+        }
+        continue(i + 2)
+    }
+    let found: Vec<Reply> = []
+    if db.expect(a[1], T_LIST)? && db.lists.get_view(a[1]) is .Some(l) {
+        let skip = (if rank < 0 { 0 - rank } else { rank }) - 1
+        for step in 0..l.len() {
+            if maxlen != 0 && step.to_i64() >= maxlen { break }
+            let k = if rank < 0 { l.len() - 1 - step } else { step }
+            if l.get(k) is .Some(v) && v == a[2] {
+                if skip > 0 {
+                    skip -= 1
+                    continue
+                }
+                found.push(.Int(k.to_i64()))
+                if count != 0 && found.len().to_i64() >= count { break }
+            }
+        }
+    }
+    if many { .Array(found) } else if found.len() == 0 { .Nil } else { found[0].clone() }
+}
+
+pub fn list_extra_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    match name {
+        "LPUSHX" => push_existing(mut db, a, true)?,
+        "RPUSHX" => push_existing(mut db, a, false)?,
+        "LINSERT" => insert(mut db, a)?,
+        "LPOS" => position(mut db, a)?,
+        "LMPOP" => {
+            let m = mpop_args(a, 1, "LEFT", "RIGHT")?
+            pop_first(mut db, a, m)? ?? .NilArray
+        }
+        "BLMPOP" => {
+            let wait = timeout_ms(a[1])?
+            let m = mpop_args(a, 2, "LEFT", "RIGHT")?
+            pop_first(mut db, a, m)? ?? .Block(wait)
+        }
+        _ => fail missing(name),
+    }
+}

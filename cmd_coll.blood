@@ -65,6 +65,7 @@ pub fn hash_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             loop (i: u64 = 2) {
                 if i >= a.len() { break }
                 added += hash_store(mut db, key, a[i], a[i + 1])?
+                if db.hexp.len() > 0 { let _ = clear_deadline(mut db, key, a[i]) }
                 continue(i + 2)
             }
             if name == "HSET" { .Int(added) } else { ok() }
@@ -107,26 +108,23 @@ pub fn hash_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             .Int(n.to_i64())
         }
         "HSCAN" => {
-            need(a, 3)?
-            if a.len() > 3 && !(a.len() == 5 && upper(a[3]) == "COUNT") { fail missing("HSCAN with MATCH") }
-            let page: Vec<Reply> = []
-            page.push(.Bulk(bytes("0")))
-            page.push(.Array(hash_fields(mut db, key, true, true)?))
-            .Array(page)
+            let opts = scan_options(a, 2)?
+            let pairs: Vec<Reply> = []
+            if db.expect(key, T_HASH)? && db.hashes.get_view(key) is .Some(h) {
+                let names = h.keys_view()
+                let vals = h.values_view()
+                for i in 0..names.len() {
+                    if !glob(opts.pattern, names[i]) { continue }
+                    pairs.push(.Bulk(names[i].clone()))
+                    if !opts.novalues { pairs.push(.Bulk(vals[i].clone())) }
+                }
+            }
+            scan_page(move pairs)
         }
         "HDEL" => {
-            need(a, 3)?
             let n: i64 = 0
-            if db.expect(key, T_HASH)? {
-                let i = db.open(key, T_HASH)?
-                let all = db.hashes.values_view_mut()
-                for f in 2..a.len() {
-                    // Redis keeps field order only while the hash is small.
-                    let gone = if all[i].len() <= 128 { all[i].shift_remove(a[f]) } else { all[i].remove(a[f]) }
-                    if gone.is_some() { n += 1 }
-                }
-                db.drop_if_empty(key)
-            }
+            let _ = db.expect(key, T_HASH)?
+            for f in 2..a.len() { if delete_field(mut db, key, a[f])? { n += 1 } }
             .Int(n)
         }
         "HINCRBY" => {
@@ -300,14 +298,6 @@ pub fn list_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             }
             .Int(removed.to_i64())
         }
-        "LPOS" => {
-            need(a, 3)?
-            if a.len() > 3 { fail missing("LPOS with options") }
-            if db.expect(key, T_LIST)? && db.lists.get_view(key) is .Some(l) {
-                for k in 0..l.len() { if l.get(k) is .Some(v) && v == a[2] { return .Int(k.to_i64()) } }
-            }
-            .Nil
-        }
         "RPOPLPUSH" => {
             need(a, 3)?
             if move_item(mut db, key, a[2], false, true)? is .Some(v) { .Bulk(v.clone()) } else { .Nil }
@@ -421,13 +411,44 @@ pub fn set_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdE
             if many { .Set(bulk_list(taken)) } else if taken.len() == 0 { .Nil } else { .Bulk(taken[0].clone()) }
         }
         "SSCAN" => {
-            need(a, 3)?
-            if a.len() > 3 && !(a.len() == 5 && upper(a[3]) == "COUNT") { fail missing("SSCAN with MATCH") }
-            let page: Vec<Reply> = []
-            page.push(.Bulk(bytes("0")))
-            page.push(bulks(set_members(mut db, key)?))
-            .Array(page)
+            let opts = scan_options(a, 2)?
+            let found: Vec<Reply> = []
+            for m in set_members(mut db, key)? { if glob(opts.pattern, m) { found.push(.Bulk(m.clone())) } }
+            scan_page(move found)
         }
         _ => fail missing(name),
     }
+}
+
+pub struct ScanOptions {
+    pattern: Vec<u8>
+    novalues: bool
+}
+
+/// `cursor [MATCH p] [COUNT n] [NOVALUES]` with the cursor at `at`. Everything comes in one page.
+pub fn scan_options(a: Vec<Vec<u8>>, at: u64) -> ScanOptions fails { CmdError } {
+    let _ = try { std.num.parse_u64(text(a[at]))? } catch { _ => fail CmdError { msg: "ERR invalid cursor" } }
+    let opts = ScanOptions { pattern: bytes("*"), novalues: false }
+    loop (i: u64 = at + 1) {
+        if i >= a.len() { break }
+        let opt = upper(a[i])
+        if opt == "NOVALUES" && upper(a[0]) == "HSCAN" { opts.novalues = true; continue(i + 1) }
+        if i + 1 >= a.len() { fail syntax() }
+        if opt == "MATCH" {
+            opts.pattern = a[i + 1].clone()
+        } else if opt == "COUNT" {
+            if int(a[i + 1])? < 1 { fail syntax() }
+        } else {
+            fail syntax()
+        }
+        continue(i + 2)
+    }
+    opts
+}
+
+pub fn scan_page(move items: Vec<Reply>) -> Reply {
+    let page: Vec<Reply> = []
+    page.push(.Bulk(bytes("0")))
+    page.push(.Array(move items))
+    .Array(page)
 }

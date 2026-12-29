@@ -1,0 +1,250 @@
+namespace rdbx
+
+/// `FIELDS numfields field [value]` at `at`; returns where the fields start and how many.
+fn fields_at(a: Vec<Vec<u8>>, at: u64, per: u64) -> (u64, u64) fails { CmdError } {
+    if at + 1 >= a.len() || upper(a[at]) != "FIELDS" { fail CmdError { msg: "ERR Mandatory argument FIELDS is missing or not at the right position" } }
+    let n = try { std.num.parse_u64(text(a[at + 1]))? } catch { _ => fail CmdError { msg: "ERR Parameter `numFields` should be greater than 0" } }
+    if n == 0 { fail CmdError { msg: "ERR Parameter `numFields` should be greater than 0" } }
+    if a.len() - at - 2 != n * per {
+        let cmd = upper(a[0])
+        if cmd.ends_with("EXPIRE") || cmd.ends_with("EXPIREAT") || cmd == "HGETEX" || cmd == "HSETEX" { fail CmdError { msg: "ERR wrong number of arguments" } }
+        fail CmdError { msg: "ERR The `numfields` parameter must match the number of arguments" }
+    }
+    (at + 2, n)
+}
+
+fn has_field(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> bool fails { CmdError } {
+    db.expect(key, T_HASH)? && db.hashes.get_view(key) is .Some(h) && h.contains(field)
+}
+
+fn field_value(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> Reply fails { CmdError } {
+    if db.expect(key, T_HASH)? && db.hashes.get_view(key) is .Some(h) && h.get_cloned(field) is .Some(v) { return .Bulk(v.clone()) }
+    .Nil
+}
+
+fn deadline(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> Option<u64> {
+    if db.hexp.get_view(key) is .Some(t) { t.lookup(field) } else { .None }
+}
+
+fn put_time(mut t: Map<Vec<u8>, u64>, field: Vec<u8>, at: u64) {
+    let _ = t.remove(field)
+    t.insert(field.clone(), at)
+}
+
+pub fn set_deadline(mut db: Db, key: Vec<u8>, field: Vec<u8>, at: u64) {
+    let i = db.hexp.ensure(key.clone(), Map.new())
+    let all = db.hexp.values_view_mut()
+    put_time(mut all[i], field, at)
+    db.touch(key)
+    db.dirty = true
+}
+
+pub fn clear_deadline(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> bool {
+    if db.hexp.index_of_opt(key) is .Some(i) {
+        let all = db.hexp.values_view_mut()
+        if all[i].remove(field).is_none() { return false }
+        if all[i].len() == 0 { let _ = db.hexp.remove(key) }
+        db.touch(key)
+        return true
+    }
+    false
+}
+
+pub fn delete_field(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> bool fails { CmdError } {
+    if !has_field(mut db, key, field)? { return false }
+    let _ = clear_deadline(mut db, key, field)
+    let i = db.open(key, T_HASH)?
+    let all = db.hashes.values_view_mut()
+    // Redis keeps field order only while the hash is small.
+    let _ = if all[i].len() <= 128 { all[i].shift_remove(field) } else { all[i].remove(field) }
+    db.drop_if_empty(key)
+    true
+}
+
+/// The absolute millisecond an `EX|PX|EXAT|PXAT n` option means.
+fn when(db: Db, name: str, opt: str, b: Vec<u8>) -> u64 fails { CmdError } {
+    let n = int(b)?
+    let bad = CmdError { msg: "ERR invalid expire time in '$name' command" }
+    if n < 0 || n > 70_368_744_177_663 { fail bad }
+    let ms = if opt == "EX" || opt == "EXAT" { n * 1000 } else { n }
+    let at = if opt == "EX" || opt == "PX" { db.now_ms.to_i64() + ms } else { ms }
+    at.to_u64()
+}
+
+fn expire_fields(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    let cmd = std.text.lower(name)
+    let opt = if name == "HEXPIRE" { "EX" } else if name == "HPEXPIRE" { "PX" } else if name == "HEXPIREAT" { "EXAT" } else { "PXAT" }
+    let at = when(db, cmd, opt, a[2])?
+    let flag = upper(a[3])
+    let flagged = flag == "NX" || flag == "XX" || flag == "GT" || flag == "LT"
+    let got = fields_at(a, if flagged { 4 } else { 3 }, 1)?
+    let _ = db.expect(a[1], T_HASH)?
+    let out: Vec<Reply> = []
+    for i in got.0..got.0 + got.1 {
+        if !has_field(mut db, a[1], a[i])? {
+            out.push(.Int(0 - 2))
+            continue
+        }
+        let old = deadline(mut db, a[1], a[i])
+        let refused = (flag == "NX" && old.is_some()) || (flag == "XX" && old.is_none()) || (flag == "GT" && (old.is_none() || at <= (old ?? 0))) || (flag == "LT" && old.is_some() && at >= (old ?? 0))
+        if refused {
+            out.push(.Int(0))
+        } else if at <= db.now_ms {
+            let _ = delete_field(mut db, a[1], a[i])?
+            out.push(.Int(2))
+        } else {
+            set_deadline(mut db, a[1], a[i], at)
+            out.push(.Int(1))
+        }
+    }
+    .Array(out)
+}
+
+fn field_times(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    let got = fields_at(a, 2, 1)?
+    let _ = db.expect(a[1], T_HASH)?
+    let out: Vec<Reply> = []
+    for i in got.0..got.0 + got.1 {
+        if !has_field(mut db, a[1], a[i])? {
+            out.push(.Int(0 - 2))
+            continue
+        }
+        if deadline(mut db, a[1], a[i]) is .Some(at) {
+            if name == "HPERSIST" {
+                let _ = clear_deadline(mut db, a[1], a[i])
+                out.push(.Int(1))
+            } else {
+                let v = if name == "HTTL" { (at - db.now_ms + 999) / 1000 }
+                    else if name == "HPTTL" { at - db.now_ms }
+                    else if name == "HEXPIRETIME" { (at + 999) / 1000 }
+                    else { at }
+                out.push(.Int(v.to_i64()))
+            }
+        } else {
+            out.push(.Int(0 - 1))
+        }
+    }
+    .Array(out)
+}
+
+fn get_and(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    let option = if name == "HGETEX" { upper(a[2]) } else { "" }
+    let timed = option == "EX" || option == "PX" || option == "EXAT" || option == "PXAT"
+    let at: u64 = if timed { when(db, "hgetex", option, a[3])? } else { 0 }
+    let start: u64 = if timed { 4 } else if option == "PERSIST" { 3 } else { 2 }
+    let got = fields_at(a, start, 1)?
+    let _ = db.expect(a[1], T_HASH)?
+    let out: Vec<Reply> = []
+    for i in got.0..got.0 + got.1 {
+        out.push(field_value(mut db, a[1], a[i])?)
+        if !has_field(mut db, a[1], a[i])? { continue }
+        if name == "HGETDEL" || (timed && at <= db.now_ms) {
+            let _ = delete_field(mut db, a[1], a[i])?
+        } else if timed {
+            set_deadline(mut db, a[1], a[i], at)
+        } else if option == "PERSIST" {
+            let _ = clear_deadline(mut db, a[1], a[i])
+        }
+    }
+    .Array(out)
+}
+
+fn store_field(mut db: Db, key: Vec<u8>, field: Vec<u8>, value: Vec<u8>) fails { CmdError } {
+    let i = db.open(key, T_HASH)?
+    let all = db.hashes.values_view_mut()
+    let _ = hash_put(mut all[i], field, value)
+}
+
+fn set_fields(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    let fnx = false
+    let fxx = false
+    let keep = false
+    let at: u64 = 0
+    let timed = false
+    let start = loop (i: u64 = 2) {
+        if i >= a.len() { fail syntax() }
+        let opt = upper(a[i])
+        if opt == "FIELDS" { break i }
+        if opt == "FNX" { fnx = true; continue(i + 1) }
+        if opt == "FXX" { fxx = true; continue(i + 1) }
+        if opt == "KEEPTTL" { keep = true; continue(i + 1) }
+        if (opt == "EX" || opt == "PX" || opt == "EXAT" || opt == "PXAT") && i + 1 < a.len() {
+            at = when(db, "hsetex", opt, a[i + 1])?
+            timed = true
+            continue(i + 2)
+        }
+        fail syntax()
+    }
+    let got = fields_at(a, start, 2)?
+    let _ = db.expect(a[1], T_HASH)?
+    for k in 0..got.1 {
+        let exists = has_field(mut db, a[1], a[got.0 + 2 * k])?
+        if (fnx && exists) || (fxx && !exists) { return .Int(0) }
+    }
+    for k in 0..got.1 {
+        let field = a[got.0 + 2 * k].clone()
+        store_field(mut db, a[1], field, a[got.0 + 2 * k + 1])?
+        if timed && at <= db.now_ms {
+            let _ = delete_field(mut db, a[1], field)?
+        } else if timed {
+            set_deadline(mut db, a[1], field, at)
+        } else if !keep {
+            let _ = clear_deadline(mut db, a[1], field)
+        }
+    }
+    .Int(1)
+}
+
+fn random_fields(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    let many = a.len() > 2
+    let count: i64 = if many { int(a[2])? } else { 1 }
+    let values = a.len() == 4 && upper(a[3]) == "WITHVALUES"
+    if a.len() > 4 || (a.len() == 4 && !values) { fail syntax() }
+    let names: Vec<Vec<u8>> = []
+    let vals: Vec<Vec<u8>> = []
+    if db.expect(a[1], T_HASH)? && db.hashes.get_view(a[1]) is .Some(h) {
+        for n in h.keys_view() { names.push(n.clone()) }
+        for v in h.values_view() { vals.push(v.clone()) }
+    }
+    if !many { return if names.len() == 0 { .Nil } else { .Bulk(names[db.random() % names.len()].clone()) } }
+    let out: Vec<Reply> = []
+    for i in picks(mut db, names.len(), count)? {
+        out.push(.Bulk(names[i].clone()))
+        if values { out.push(.Bulk(vals[i].clone())) }
+    }
+    if values { .Pairs(out) } else { .Array(out) }
+}
+
+/// The indexes `*RANDMEMBER count` returns: distinct when positive, repeating when negative.
+pub fn picks(mut db: Db, n: u64, count: i64) -> Vec<u64> fails { CmdError } {
+    let out: Vec<u64> = []
+    if n == 0 { return out }
+    if count < 0 {
+        if count < 0 - 1_000_000 { fail CmdError { msg: "ERR value is out of range" } }
+        for _ in 0..(0 - count).to_u64() { out.push(db.random() % n) }
+        return out
+    }
+    for i in 0..n { out.push(i) }
+    let take = std.num.min(count.to_u64(), n)
+    if take < n {
+        for i in 0..take {
+            let j = i + db.random() % (n - i)
+            let held = out[i]
+            out[i] = out[j]
+            out[j] = held
+        }
+        out.truncate(take)
+    }
+    out
+}
+
+pub fn hash_extra_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    match name {
+        "HEXPIRE" | "HPEXPIRE" | "HEXPIREAT" | "HPEXPIREAT" => expire_fields(mut db, name, a)?,
+        "HTTL" | "HPTTL" | "HEXPIRETIME" | "HPEXPIRETIME" | "HPERSIST" => field_times(mut db, name, a)?,
+        "HGETEX" | "HGETDEL" => get_and(mut db, name, a)?,
+        "HSETEX" => set_fields(mut db, a)?,
+        "HRANDFIELD" => random_fields(mut db, a)?,
+        _ => fail missing(name),
+    }
+}
