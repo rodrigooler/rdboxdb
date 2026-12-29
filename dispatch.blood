@@ -62,21 +62,43 @@ pub fn sha_hex(data: [u8]) -> str {
     text(out)
 }
 
-fn eval(mut db: Db, mut scripts: Map<str, Vec<u8>>, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
-    need(a, 3)?
-    let sha = if name == "EVALSHA" { text(a[1]) } else { sha_hex(a[1]) }
-    if name == "EVAL" && !scripts.contains(sha) { scripts.insert(sha.clone(), a[1].clone()) }
+/// A script body without its `#!lua` line (kept blank, so line numbers hold) and whether it says `no-writes`.
+fn shebang(source: Vec<u8>) -> (Vec<u8>, bool) fails { CmdError } {
+    if source.len() < 2 || source[0] != '#' || source[1] != '!' { return (source.clone(), false) }
+    let end = loop (i: u64 = 0) {
+        if i >= source.len() || source[i] == '\n' { break i }
+        continue(i + 1)
+    }
+    let words = text(source.view_of()[2..end]).trim().split(" ")
+    let engine = words[0].trim()
+    if engine != "lua" { fail CmdError { msg: "ERR Unexpected engine in script shebang: $engine" } }
+    let read_only = false
+    for i in 1..words.len() {
+        if words[i].starts_with("flags=") { read_only = words[i].contains("no-writes") }
+    }
+    (source.view_of()[end..source.len()].to_vec(), read_only)
+}
+
+fn keys_and_args(a: Vec<Vec<u8>>, mut keys: Vec<Vec<u8>>, mut argv: Vec<Vec<u8>>) fails { CmdError } {
     let numkeys = int(a[2])?
     if numkeys < 0 { fail CmdError { msg: "ERR Number of keys can't be negative" } }
     if numkeys.to_u64() > a.len() - 3 { fail CmdError { msg: "ERR Number of keys can't be greater than number of args" } }
     let split = 3 + numkeys.to_u64()
-    let keys: Vec<Vec<u8>> = []
-    let argv: Vec<Vec<u8>> = []
     for i in 3..a.len() {
         if i < split { keys.push(a[i].clone()) } else { argv.push(a[i].clone()) }
     }
+}
+
+fn eval(mut db: Db, mut scripts: Map<str, Vec<u8>>, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    let by_sha = name.starts_with("EVALSHA")
+    let sha = if by_sha { text(a[1]) } else { sha_hex(a[1]) }
+    if !by_sha && !scripts.contains(sha) { scripts.insert(sha.clone(), a[1].clone()) }
+    let keys: Vec<Vec<u8>> = []
+    let argv: Vec<Vec<u8>> = []
+    keys_and_args(a, mut keys, mut argv)?
     if scripts.get_cloned(sha) is .Some(source) {
-        lua.run(mut db, source, keys, argv, sha)
+        let body = shebang(source)?
+        lua.run(mut db, body.0.clone(), keys, argv, sha, body.1 || name.ends_with("_RO"))
     } else {
         fail CmdError { msg: "NOSCRIPT No matching script. Please use EVAL." }
     }
@@ -97,6 +119,8 @@ fn script(mut scripts: Map<str, Vec<u8>>, a: Vec<Vec<u8>>) -> Reply fails { CmdE
     } else if sub == "FLUSH" {
         scripts = Map.new()
         ok()
+    } else if sub == "KILL" {
+        .Error("NOTBUSY No scripts in execution right now.")
     } else {
         fail missing("SCRIPT $sub")
     }
@@ -105,9 +129,18 @@ fn script(mut scripts: Map<str, Vec<u8>>, a: Vec<Vec<u8>>) -> Reply fails { CmdE
 /// A client command: scripting on top of `exec`.
 pub fn run(mut db: Db, mut scripts: Map<str, Vec<u8>>, a: Vec<Vec<u8>>) -> Reply {
     let name = upper(a[0])
+    let scripting = match name {
+        "EVAL" | "EVALSHA" | "EVAL_RO" | "EVALSHA_RO" | "SCRIPT" | "FUNCTION" | "FCALL" | "FCALL_RO" => true,
+        _ => false,
+    }
+    if !scripting { return exec(mut db, a) }
+    if refusal(db, name, a) is .Some(msg) { return .Error(msg) }
     try {
-        if name == "EVAL" || name == "EVALSHA" { eval(mut db, mut scripts, name, a)? }
-        else if name == "SCRIPT" { script(mut scripts, a)? }
-        else { exec(mut db, a) }
+        match name {
+            "SCRIPT" => script(mut scripts, a)?,
+            "FUNCTION" => function_command(mut db, a)?,
+            "FCALL" | "FCALL_RO" => fcall(mut db, name, a)?,
+            _ => eval(mut db, mut scripts, name, a)?,
+        }
     } catch { CmdError { msg } => .Error(msg) }
 }

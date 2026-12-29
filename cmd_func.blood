@@ -1,0 +1,139 @@
+namespace rdbx
+
+fn library_name(line: str) -> str fails { CmdError } {
+    let words = line.trim().split(" ")
+    let engine = words[0].trim()
+    if std.text.lower(engine) != "lua" { fail CmdError { msg: "ERR Engine '$engine' not found" } }
+    let name = ""
+    for i in 1..words.len() {
+        let w = words[i].trim()
+        if w == "" { continue }
+        if !w.starts_with("name=") { fail CmdError { msg: "ERR Invalid metadata value given: $w" } }
+        name = w[5..w.len()].clone()
+    }
+    if name == "" { fail CmdError { msg: "ERR Library name was not given" } }
+    for c in bytes(name) {
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+            fail CmdError { msg: "ERR Library names can only contain letters, numbers, or underscores(_) and must be at least one character long" }
+        }
+    }
+    name
+}
+
+fn load_library(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    let replace = a.len() == 4 && upper(a[2]) == "REPLACE"
+    if a.len() != 3 && !replace { fail CmdError { msg: "ERR Unknown option given: ${text(a[2])}" } }
+    let source = a[a.len() - 1].clone()
+    if source.len() < 2 || source[0] != '#' || source[1] != '!' { fail CmdError { msg: "ERR Missing library metadata" } }
+    let end = loop (i: u64 = 0) {
+        if i >= source.len() || source[i] == '\n' { break i }
+        continue(i + 1)
+    }
+    let name = library_name(text(source.view_of()[2..end]))?
+    if !replace && db.libraries.contains(name) { fail CmdError { msg: "ERR Library '$name' already exists" } }
+    let body = source.view_of()[end..source.len()].to_vec()
+    let functions = lua.load(body)?
+    if functions.len() == 0 { fail CmdError { msg: "ERR No functions registered" } }
+    for f in functions {
+        if owner(db, f.name) is .Some(other) && other != name {
+            fail CmdError { msg: "ERR Function ${f.name} already exists" }
+        }
+    }
+    db.libraries.insert(name.clone(), Library { source, functions })
+    bulk(bytes(name))
+}
+
+/// The library holding function `name`.
+fn owner(db: Db, name: str) -> Option<str> {
+    for library in db.libraries.keys_view() {
+        if db.libraries.get_view(library) is .Some(l) {
+            for f in l.functions { if f.name == name { return Option<str>.Some(library.clone()) } }
+        }
+    }
+    .None
+}
+
+fn field(mut out: Vec<Reply>, name: str, move value: Reply) {
+    out.push(.Bulk(bytes(name)))
+    out.push(move value)
+}
+
+fn list_libraries(db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    let with_code = false
+    let pattern: Vec<u8> = bytes("*")
+    loop (i: u64 = 2) {
+        if i >= a.len() { break }
+        let opt = upper(a[i])
+        if opt == "WITHCODE" { with_code = true; continue(i + 1) }
+        if opt == "LIBRARYNAME" && i + 1 < a.len() {
+            pattern = a[i + 1].clone()
+            continue(i + 2)
+        }
+        fail CmdError { msg: "ERR Unknown argument ${text(a[i])}" }
+    }
+    let out: Vec<Reply> = []
+    for name in db.libraries.keys_view() {
+        if !glob(pattern, bytes(name)) { continue }
+        if db.libraries.get_view(name) is .Some(l) {
+            let functions: Vec<Reply> = []
+            for f in l.functions {
+                let one: Vec<Reply> = []
+                field(mut one, "name", .Bulk(bytes(f.name)))
+                field(mut one, "description", if f.description is .Some(d) { .Bulk(bytes(d)) } else { .Nil })
+                let flags: Vec<Reply> = []
+                for x in f.flags { flags.push(.Status(x.clone())) }
+                field(mut one, "flags", .Set(flags))
+                functions.push(.Map(one))
+            }
+            let entry: Vec<Reply> = []
+            field(mut entry, "library_name", .Bulk(bytes(name)))
+            field(mut entry, "engine", .Bulk(bytes("LUA")))
+            field(mut entry, "functions", .Array(functions))
+            if with_code { field(mut entry, "library_code", .Bulk(l.source.clone())) }
+            out.push(.Map(entry))
+        }
+    }
+    .Array(out)
+}
+
+fn function_command(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    need(a, 2)?
+    match upper(a[1]) {
+        "LOAD" => {
+            need(a, 3)?
+            load_library(mut db, a)?
+        }
+        "LIST" => list_libraries(db, a)?,
+        "DELETE" => {
+            need(a, 3)?
+            if db.libraries.remove(text(a[2])).is_none() { fail CmdError { msg: "ERR Library not found" } }
+            ok()
+        }
+        "FLUSH" => {
+            db.libraries = Map.new()
+            ok()
+        }
+        "KILL" => .Error("NOTBUSY No scripts in execution right now."),
+        _ => fail missing("FUNCTION ${upper(a[1])}"),
+    }
+}
+
+fn fcall(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    let keys: Vec<Vec<u8>> = []
+    let argv: Vec<Vec<u8>> = []
+    keys_and_args(a, mut keys, mut argv)?
+    let wanted = text(a[1])
+    let missing_function = CmdError { msg: "ERR Function not found" }
+    let .Some(library) = owner(db, wanted) else { fail missing_function }
+    let .Some(l) = db.libraries.get_cloned(library) else { fail missing_function }
+    let no_writes = false
+    for f in l.functions {
+        if f.name == wanted { for x in f.flags { if x == "no-writes" { no_writes = true } } }
+    }
+    if name == "FCALL_RO" && !no_writes { fail CmdError { msg: "ERR Can not execute a script with write flag using *_ro command." } }
+    let end = loop (i: u64 = 0) {
+        if i >= l.source.len() || l.source[i] == '\n' { break i }
+        continue(i + 1)
+    }
+    lua.call_function(mut db, l.source.view_of()[end..l.source.len()].to_vec(), wanted, keys, argv, no_writes)
+}

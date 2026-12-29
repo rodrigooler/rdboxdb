@@ -1,0 +1,88 @@
+namespace rdbx.lua
+
+fn start(mut db: rdbx.Db, read_only: bool) -> Vm {
+    let vm = Vm { db: rdbx.Db.new(), tables: [], funcs: [], scopes: [], globals: Map.new(), steps: 0, depth: 0, read_only, registered: [] }
+    std.mem.swap(mut db, mut vm.db)
+    globals(mut vm)
+    vm
+}
+
+fn strings(mut vm: Vm, items: Vec<Vec<u8>>) -> V {
+    let values: Vec<V> = []
+    for it in items { values.push(.Str(it.clone())) }
+    .Table(vm.list(move values))
+}
+
+/// Runs one `EVAL`; writes made before an error stay, as in Redis.
+pub fn run(mut db: rdbx.Db, source: Vec<u8>, keys: Vec<Vec<u8>>, argv: Vec<Vec<u8>>, sha: str, read_only: bool) -> rdbx.Reply {
+    let chunk = try {
+        parse(source)?
+    } catch {
+        LuaError { value } => {
+            let msg = rdbx.text(display(value))
+            return .Error("ERR Error compiling script (new function): $msg")
+        }
+    }
+    let vm = start(mut db, read_only)
+    let k = strings(mut vm, keys)
+    let a = strings(mut vm, argv)
+    vm.globals.insert("KEYS", move k)
+    vm.globals.insert("ARGV", move a)
+    let reply = try {
+        let v = execute(chunk, mut vm)?
+        to_reply(vm, v, 0)
+    } catch {
+        LuaError { value } => failure_reply(vm, value, sha),
+    }
+    std.mem.swap(mut db, mut vm.db)
+    reply
+}
+
+/// The functions a library registers, or the error line `FUNCTION LOAD` replies with.
+pub fn load(source: Vec<u8>) -> Vec<rdbx.FunctionInfo> fails { rdbx.CmdError } {
+    let chunk = try {
+        parse(source)?
+    } catch {
+        LuaError { value } => {
+            let msg = rdbx.text(display(value))
+            fail rdbx.CmdError { msg: "ERR Error compiling function: $msg" }
+        }
+    }
+    let db = rdbx.Db.new()
+    let vm = start(mut db, false)
+    // A library may only register functions while loading, not touch data.
+    let _ = library(mut vm, "redis", "register_function log error_reply status_reply sha1hex")
+    try {
+        let _ = execute(chunk, mut vm)?
+    } catch {
+        LuaError { value } => {
+            let msg = rdbx.text(display(value))
+            fail rdbx.CmdError { msg: "ERR Error registering functions: ERR $msg" }
+        }
+    }
+    let out: Vec<rdbx.FunctionInfo> = []
+    for r in vm.registered { out.push(r.info.clone()) }
+    out
+}
+
+/// `FCALL`: loads the library again and calls `name` with the keys and arguments.
+pub fn call_function(mut db: rdbx.Db, source: Vec<u8>, name: str, keys: Vec<Vec<u8>>, argv: Vec<Vec<u8>>, read_only: bool) -> rdbx.Reply {
+    let vm = start(mut db, read_only)
+    // Loading again must be able to register; the callbacks are then looked up by name.
+    if vm.globals.lookup("redis") is .Some(api) && api is .Table(t) { vm.set_field(t, "register_function", .Native("redis.register_function")) }
+    let reply = try {
+        let chunk = parse(source)?
+        let _ = execute(chunk, mut vm)?
+        let callback: V = .Nil
+        for r in vm.registered { if r.info.name == name { callback = r.callback.clone() } }
+        let args: Vec<V> = []
+        args.push(strings(mut vm, keys))
+        args.push(strings(mut vm, argv))
+        let values = call_value(chunk, mut vm, callback, move args)?
+        to_reply(vm, if values.len() > 0 { values[0].clone() } else { .Nil }, 0)
+    } catch {
+        LuaError { value } => failure_reply(vm, value, name),
+    }
+    std.mem.swap(mut db, mut vm.db)
+    reply
+}

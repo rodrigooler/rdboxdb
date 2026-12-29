@@ -1,6 +1,6 @@
 namespace rdbx.lua
 
-/// Lua string patterns (no `%b`, `%f` or back-references). Capture `len` is `NONE` while open.
+/// Lua string patterns. Capture `len` is `NONE` while open.
 struct Capture { from: u64, len: u64 }
 
 fn class_matches(c: u8, class: u8) -> bool {
@@ -59,9 +59,27 @@ fn item_end(p: [u8], at: u64) -> u64 fails { LuaError } {
     }
 }
 
+/// Where the `%bxy` run starting at `at` ends, or `NONE`.
+fn balanced(s: [u8], at: u64, open: u8, close: u8) -> u64 {
+    if at >= s.len() || s[at] != open { return NONE }
+    let level: u64 = 1
+    for i in at + 1..s.len() {
+        if s[i] == close {
+            level -= 1
+            if level == 0 { return i + 1 }
+        } else if s[i] == open {
+            level += 1
+        }
+    }
+    NONE
+}
+
 fn single(s: [u8], at: u64, p: [u8], from: u64, to: u64) -> bool {
-    if at >= s.len() { return false }
-    let c = s[at]
+    at < s.len() && in_set(s[at], p, from, to)
+}
+
+/// Does the byte match the one-character item `p[from..to]`?
+fn in_set(c: u8, p: [u8], from: u64, to: u64) -> bool {
     let esc: u8 = '%'
     let open: u8 = '['
     let caret: u8 = '^'
@@ -123,8 +141,27 @@ fn match_here(s: [u8], si: u64, p: [u8], pi: u64, mut caps: Vec<Capture>, depth:
         return got
     }
     if p[pi] == dollar && pi + 1 == p.len() { return if si == s.len() { .Some(si) } else { .None } }
-    if p[pi] == esc && pi + 1 < p.len() && (p[pi + 1] == b || p[pi + 1] == f || (p[pi + 1] >= zero && p[pi + 1] <= nine)) {
-        fail err("pattern %b, %f and back-references are not implemented by rdboxdb")
+    if p[pi] == esc && pi + 1 < p.len() && p[pi + 1] == b {
+        if pi + 3 >= p.len() { fail err("unbalanced pattern") }
+        let end = balanced(s, si, p[pi + 2], p[pi + 3])
+        return if end == NONE { .None } else { match_here(s, end, p, pi + 4, mut caps, depth + 1)? }
+    }
+    if p[pi] == esc && pi + 1 < p.len() && p[pi + 1] == f {
+        if pi + 2 >= p.len() || p[pi + 2] != '[' { fail err("missing '[' after '%f' in pattern") }
+        let end = item_end(p, pi + 2)?
+        let before: u8 = if si == 0 { 0 } else { s[si - 1] }
+        let here: u8 = if si < s.len() { s[si] } else { 0 }
+        if in_set(before, p, pi + 2, end) || !in_set(here, p, pi + 2, end) { return .None }
+        return match_here(s, si, p, end, mut caps, depth + 1)?
+    }
+    if p[pi] == esc && pi + 1 < p.len() && p[pi + 1] >= zero && p[pi + 1] <= nine {
+        let k = (p[pi + 1] - zero).to_u64()
+        if k == 0 || k > caps.len() || caps[k - 1].len == NONE { fail err("invalid capture index") }
+        let n = caps[k - 1].len
+        let from = caps[k - 1].from
+        if si + n > s.len() { return .None }
+        for i in 0..n { if s[from + i] != s[si + i] { return .None } }
+        return match_here(s, si + n, p, pi + 2, mut caps, depth + 1)?
     }
     let end = item_end(p, pi)?
     let q: u8 = if end < p.len() { p[end] } else { 0 }

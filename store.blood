@@ -28,6 +28,18 @@ pub enum Reply {
 /// A command refused with a Redis error line.
 pub struct CmdError { msg: str }
 
+/// A function a library registered.
+pub struct FunctionInfo {
+    name: str
+    description: Option<str>
+    flags: Vec<str>
+}
+
+pub struct Library {
+    source: Vec<u8>
+    functions: Vec<FunctionInfo>
+}
+
 pub const T_NONE: u8 = 0
 pub const T_STRING: u8 = 1
 pub const T_LIST: u8 = 2
@@ -149,8 +161,8 @@ pub struct Db {
     broken: Map<i32, bool>
     /// Empty means no `AUTH` is needed.
     password: Vec<u8>
-    /// `FUNCTION LOAD`ed libraries: name to source.
-    libraries: Map<str, Vec<u8>>
+    /// `FUNCTION LOAD`ed libraries by name; they survive `FLUSHALL`.
+    libraries: Map<str, Library>
     arity: Map<str, i64>
     seed: u64
     /// Set by `SHUTDOWN`.

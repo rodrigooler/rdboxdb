@@ -30,6 +30,14 @@ struct Pair { key: V, val: V }
 pub struct Table {
     arr: Vec<V>
     map: Map<K, Pair>
+    /// The metatable's index, or `NONE`.
+    meta: u64
+}
+
+/// What `redis.register_function` recorded while a library loaded.
+pub struct Registered {
+    info: rdbx.FunctionInfo
+    callback: V
 }
 
 struct Closure { proto: u64, scope: u64 }
@@ -50,6 +58,8 @@ pub struct Vm {
     globals: Map<str, V>
     steps: u64
     depth: u64
+    read_only: bool
+    registered: Vec<Registered>
 }
 
 /// Runaway scripts stop here instead of hanging the single-threaded server.
@@ -143,12 +153,12 @@ fn array_index(v: V) -> Option<u64> {
 }
 
 pub fn Vm.new_table(mut vm: Vm) -> u64 {
-    vm.tables.push(Table { arr: [], map: Map.new() })
+    vm.tables.push(Table { arr: [], map: Map.new(), meta: NONE })
     vm.tables.len() - 1
 }
 
 pub fn Vm.list(mut vm: Vm, move items: Vec<V>) -> u64 {
-    vm.tables.push(Table { arr: move items, map: Map.new() })
+    vm.tables.push(Table { arr: move items, map: Map.new(), meta: NONE })
     vm.tables.len() - 1
 }
 
@@ -159,6 +169,11 @@ pub fn Vm.get(vm: Vm, t: u64, key: V) -> V {
 }
 
 pub fn Vm.field(vm: Vm, t: u64, name: str) -> V { vm.get(t, str_value(name)) }
+
+/// The metamethod `event` of `v`, or nil.
+pub fn Vm.meta(vm: Vm, v: V, event: str) -> V {
+    if v is .Table(t) && vm.tables[t].meta != NONE { vm.field(vm.tables[t].meta, event) } else { .Nil }
+}
 
 fn map_set(mut t: Table, key: V, move val: V) {
     let k = key_of(key)

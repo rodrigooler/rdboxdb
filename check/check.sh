@@ -53,10 +53,10 @@ normalize() {
         function done(    i) {
             if (field != "") print field | "sort"
             for (i = 1; i <= held; i++) if (job) print buf[i] | "sort"; else print buf[i]
-            if (mode == "keys" || mode == "smembers" || mode == "spop" || mode == "sinter" || mode == "sunion" || mode == "sdiff" || mode == "hgetall" || job) close("sort")
+            if (mode == "keys" || mode == "smembers" || mode == "spop" || mode == "sinter" || mode == "sunion" || mode == "sdiff" || mode == "function" || mode == "hgetall" || job) close("sort")
             field = ""; held = 0; job = 0
         }
-        /^@@/ { done(); print; fflush(); mode = ($2 ~ /^(keys|smembers|spop|sinter|sunion|sdiff|hgetall|eval|evalsha)"?$/) ? $2 : ""; gsub(/"/, "", mode); next }
+        /^@@/ { done(); print; fflush(); mode = ($2 ~ /^(keys|smembers|spop|sinter|sunion|sdiff|hgetall|eval|evalsha|function)"?$/) ? $2 : ""; gsub(/"/, "", mode); next }
         mode == "eval" || mode == "evalsha" { buf[++held] = canon($0); if ($0 == "processedOn") job = 1; next }
         mode == "hgetall" { if (field == "") field = $0; else { print field "\t" canon($0) | "sort"; field = "" }; next }
         mode != "" { print | "sort"; next }

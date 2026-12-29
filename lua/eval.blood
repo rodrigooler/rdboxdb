@@ -51,9 +51,19 @@ fn varargs(vm: Vm, scope: u64) -> Vec<V> {
     }
 }
 
-fn index_value(mut vm: Vm, obj: V, key: V) -> V fails { LuaError } {
+fn index_value(c: Chunk, mut vm: Vm, obj: V, key: V) -> V fails { LuaError } {
+    tick(mut vm)?
     match obj {
-        .Table(t) => vm.get(t, key),
+        .Table(t) => {
+            let v = vm.get(t, key)
+            if !(v is .Nil) { return v }
+            let mm = vm.meta(obj, "__index")
+            match mm {
+                .Nil => .Nil,
+                .Func(_) | .Native(_) => first(call_value(c, mut vm, mm, pair(obj.clone(), key.clone()))?),
+                _ => index_value(c, mut vm, mm, key)?,
+            }
+        }
         .Str(_) => {
             let lib = read_name(vm, NONE, "string")?
             if lib is .Table(t) { vm.get(t, key) } else { .Nil }
@@ -67,6 +77,71 @@ fn index_value(mut vm: Vm, obj: V, key: V) -> V fails { LuaError } {
 }
 
 fn first(move values: Vec<V>) -> V { if values.len() == 0 { .Nil } else { values[0].clone() } }
+
+fn pair(move a: V, move b: V) -> Vec<V> {
+    let out: Vec<V> = []
+    out.push(move a)
+    out.push(move b)
+    out
+}
+
+/// Stores `obj[key] = val`, going through `__newindex` when the key is absent.
+fn store_index(c: Chunk, mut vm: Vm, obj: V, key: V, move val: V) fails { LuaError } {
+    tick(mut vm)?
+    let .Table(t) = obj else {
+        let ty = type_name(obj)
+        fail err("attempt to index a $ty value")
+    }
+    let mm = vm.meta(obj, "__newindex")
+    if mm is .Nil || !(vm.get(t, key) is .Nil) {
+        vm.set(t, key.clone(), move val)?
+        return
+    }
+    match mm {
+        .Func(_) | .Native(_) => {
+            let args = pair(obj.clone(), key.clone())
+            args.push(move val)
+            let _ = call_value(c, mut vm, mm, move args)?
+        }
+        _ => store_index(c, mut vm, mm, key, move val)?,
+    }
+}
+
+/// The result of the first operand's (else the second's) metamethod, if either has one.
+fn meta_binary(c: Chunk, mut vm: Vm, event: str, a: V, b: V) -> Option<V> fails { LuaError } {
+    let mm = vm.meta(a, event)
+    if mm is .Nil { mm = vm.meta(b, event) }
+    if mm is .Nil { return .None }
+    .Some(first(call_value(c, mut vm, mm, pair(a.clone(), b.clone()))?))
+}
+
+fn compare(c: Chunk, mut vm: Vm, a: V, b: V, or_equal: bool) -> bool fails { LuaError } {
+    if a is .Table(_) && b is .Table(_) {
+        if meta_binary(c, mut vm, if or_equal { "__le" } else { "__lt" }, a, b)? is .Some(v) { return truthy(v) }
+        if or_equal && meta_binary(c, mut vm, "__lt", b, a)? is .Some(v) { return !truthy(v) }
+    }
+    less(a, b, or_equal)?
+}
+
+fn same(c: Chunk, mut vm: Vm, a: V, b: V) -> bool fails { LuaError } {
+    if equal(a, b) { return true }
+    if a is .Table(_) && b is .Table(_) && !(vm.meta(a, "__eq") is .Nil) && equal(vm.meta(a, "__eq"), vm.meta(b, "__eq")) {
+        if meta_binary(c, mut vm, "__eq", a, b)? is .Some(v) { return truthy(v) }
+    }
+    false
+}
+
+fn event_of(op: str) -> str {
+    match op {
+        "+" => "__add",
+        "-" => "__sub",
+        "*" => "__mul",
+        "/" => "__div",
+        "%" => "__mod",
+        "^" => "__pow",
+        _ => "__concat",
+    }
+}
 
 pub fn call_value(c: Chunk, mut vm: Vm, f: V, move args: Vec<V>) -> Vec<V> fails { LuaError } {
     tick(mut vm)?
@@ -94,8 +169,15 @@ pub fn call_value(c: Chunk, mut vm: Vm, f: V, move args: Vec<V>) -> Vec<V> fails
             }
         }
         _ => {
-            let t = type_name(f)
-            fail err("attempt to call a $t value")
+            let mm = vm.meta(f, "__call")
+            if mm is .Nil {
+                let t = type_name(f)
+                fail err("attempt to call a $t value")
+            }
+            let all: Vec<V> = []
+            all.push(f.clone())
+            for v in args { all.push(v.clone()) }
+            call_value(c, mut vm, mm, move all)?
         }
     }
 }
@@ -110,7 +192,7 @@ fn eval_multi(c: Chunk, mut vm: Vm, scope: u64, e: u64) -> Vec<V> fails { LuaErr
         }
         .Method { obj, name, args } => {
             let target = eval(c, mut vm, scope, obj)?
-            let func = index_value(mut vm, target, str_value(name))?
+            let func = index_value(c, mut vm, target, str_value(name))?
             let rest = eval_list(c, mut vm, scope, args)?
             let values: Vec<V> = []
             values.push(target.clone())
@@ -167,12 +249,8 @@ pub fn floor(x: f64) -> f64 {
     if n > x { n - 1.0 } else { n }
 }
 
-fn power_of(base: f64, exp: f64) -> f64 fails { LuaError } {
-    if exp != floor(exp) || exp > 1024.0 || exp < 0.0 - 1024.0 { fail err("'^' with this exponent is not implemented by rdboxdb") }
-    let n = if exp < 0.0 { 0.0 - exp } else { exp }
-    let out: f64 = 1.0
-    for _ in 0..n.to_u64() { out = out * base }
-    if exp < 0.0 { 1.0 / out } else { out }
+fn power_of(base: f64, exp: f64) -> f64 {
+    std.f64.pow(base, exp)
 }
 
 fn arithmetic(op: str, a: V, b: V) -> f64 fails { LuaError } {
@@ -184,7 +262,7 @@ fn arithmetic(op: str, a: V, b: V) -> f64 fails { LuaError } {
         "*" => x * y,
         "/" => x / y,
         "%" => x - floor(x / y) * y,
-        "^" => power_of(x, y)?,
+        "^" => power_of(x, y),
         _ => fail err("unknown operator '$op'"),
     }
 }
@@ -195,14 +273,20 @@ fn binary_op(c: Chunk, mut vm: Vm, scope: u64, op: str, l: u64, r: u64) -> V fai
     if op == "or" { return if truthy(a) { a.clone() } else { eval(c, mut vm, scope, r)? } }
     let b = eval(c, mut vm, scope, r)?
     match op {
-        "==" => .Bool(equal(a, b)),
-        "~=" => .Bool(!equal(a, b)),
-        "<" => .Bool(less(a, b, false)?),
-        "<=" => .Bool(less(a, b, true)?),
-        ">" => .Bool(less(b, a, false)?),
-        ">=" => .Bool(less(b, a, true)?),
-        ".." => .Str(rdbx.concat(concat_part(a)?, concat_part(b)?)),
-        _ => .Num(arithmetic(op, a, b)?),
+        "==" => .Bool(same(c, mut vm, a, b)?),
+        "~=" => .Bool(!same(c, mut vm, a, b)?),
+        "<" => .Bool(compare(c, mut vm, a, b, false)?),
+        "<=" => .Bool(compare(c, mut vm, a, b, true)?),
+        ">" => .Bool(compare(c, mut vm, b, a, false)?),
+        ">=" => .Bool(compare(c, mut vm, b, a, true)?),
+        ".." => {
+            if (a is .Table(_) || b is .Table(_)) && meta_binary(c, mut vm, "__concat", a, b)? is .Some(v) { return v }
+            .Str(rdbx.concat(concat_part(a)?, concat_part(b)?))
+        }
+        _ => {
+            if (to_number(a).is_none() || to_number(b).is_none()) && meta_binary(c, mut vm, event_of(op), a, b)? is .Some(v) { return v }
+            .Num(arithmetic(op, a, b)?)
+        }
     }
 }
 
@@ -218,7 +302,7 @@ fn eval(c: Chunk, mut vm: Vm, scope: u64, e: u64) -> V fails { LuaError } {
         .Index { obj, key } => {
             let o = eval(c, mut vm, scope, obj)?
             let k = eval(c, mut vm, scope, key)?
-            index_value(mut vm, o, k)?
+            index_value(c, mut vm, o, k)?
         }
         .Vararg | .Call { .. } | .Method { .. } => first(eval_multi(c, mut vm, scope, e)?),
         .Paren(inner) => eval(c, mut vm, scope, inner)?,
@@ -253,6 +337,7 @@ fn eval(c: Chunk, mut vm: Vm, scope: u64, e: u64) -> V fails { LuaError } {
             if op == "not" {
                 .Bool(!truthy(v))
             } else if op == "-" {
+                if to_number(v).is_none() && meta_binary(c, mut vm, "__unm", v, v)? is .Some(r) { return r }
                 .Num(0.0 - number_of(v, "perform arithmetic on")?)
             } else {
                 match v {
@@ -294,12 +379,7 @@ fn assign(c: Chunk, mut vm: Vm, scope: u64, targets: Vec<u64>, exps: Vec<u64>) f
             .Index { obj, key } => {
                 let o = eval(c, mut vm, scope, obj)?
                 let k = eval(c, mut vm, scope, key)?
-                if o is .Table(t) {
-                    vm.set(t, k, move v)?
-                } else {
-                    let ty = type_name(o)
-                    fail err("attempt to index a $ty value")
-                }
+                store_index(c, mut vm, o, k, move v)?
             }
             _ => fail err("cannot assign to this expression"),
         }

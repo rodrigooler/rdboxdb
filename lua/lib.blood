@@ -112,7 +112,11 @@ fn redis_command(mut vm: Vm, args: Vec<V>) -> V fails { LuaError } {
             _ => fail err("Lua redis lib command arguments must be strings or integers"),
         }
     }
-    let r = rdbx.exec(mut vm.db, parts)
+    let r: rdbx.Reply = if vm.read_only && rdbx.is_write(parts[0]) {
+        .Error("ERR Write commands are not allowed from read-only scripts.")
+    } else {
+        rdbx.exec(mut vm.db, parts)
+    }
     from_reply(mut vm, r)
 }
 
@@ -411,11 +415,63 @@ pub fn native(c: Chunk, mut vm: Vm, name: str, args: Vec<V>) -> Vec<V> fails { L
         }
         "redis.sha1hex" => one(str_value(rdbx.sha_hex(str_arg(args, 0, name)?))),
         "type" => one(str_value(type_name(arg(args, 0)))),
-        "tostring" => one(.Str(display(arg(args, 0)))),
+        "tostring" => one(.Str(tostring(c, mut vm, arg(args, 0))?)),
         "tonumber" => {
-            if args.len() > 1 { fail err("tonumber with a base is not implemented by rdboxdb") }
+            if !(arg(args, 1) is .Nil) {
+                let base = int_arg(args, 1, name, 10)?
+                if base < 2 || base > 36 { fail err("bad argument #2 to 'tonumber' (base out of range)") }
+                return one(in_base(str_arg(args, 0, name)?, base.to_u64()))
+            }
             if to_number(arg(args, 0)) is .Some(n) { one(.Num(n)) } else { one(.Nil) }
         }
+        "setmetatable" => {
+            let t = table_arg(args, 0, name)?
+            let mt = arg(args, 1)
+            if !(vm.meta(arg(args, 0), "__metatable") is .Nil) { fail err("cannot change a protected metatable") }
+            match mt {
+                .Nil => vm.tables[t].meta = NONE,
+                .Table(m) => vm.tables[t].meta = m,
+                _ => fail err("bad argument #2 to 'setmetatable' (nil or table expected)"),
+            }
+            one(arg(args, 0))
+        }
+        "getmetatable" => {
+            let guard = vm.meta(arg(args, 0), "__metatable")
+            if !(guard is .Nil) { return one(move guard) }
+            if arg(args, 0) is .Table(t) && vm.tables[t].meta != NONE { one(.Table(vm.tables[t].meta)) } else { one(.Nil) }
+        }
+        "rawequal" => one(.Bool(equal(arg(args, 0), arg(args, 1)))),
+        "xpcall" => {
+            let only: Vec<V> = []
+            only.push(arg(args, 0))
+            let out = protected(c, mut vm, only)?
+            if out[0] is .Bool(false) {
+                let handled = call_value(c, mut vm, arg(args, 1), one(out[1].clone()))?
+                two(.Bool(false), if handled.len() > 0 { handled[0].clone() } else { .Nil })
+            } else {
+                out
+            }
+        }
+        "redis.log" => {
+            if args.len() < 2 { fail err("ERR redis.log() requires two arguments or more.") }
+            []
+        }
+        "redis.register_function" => {
+            register(mut vm, args)?
+            []
+        }
+        "string.format" => one(.Str(format(c, mut vm, args)?)),
+        "string.reverse" => {
+            let s = str_arg(args, 0, name)?
+            let out: Vec<u8> = []
+            for i in 0..s.len() { out.push(s[s.len() - 1 - i]) }
+            one(.Str(out))
+        }
+        "math.pow" => one(.Num(std.f64.pow(num_arg(args, 0, name)?, num_arg(args, 1, name)?))),
+        "math.exp" => one(.Num(std.f64.exp(num_arg(args, 0, name)?))),
+        "math.log" => one(.Num(std.f64.ln(num_arg(args, 0, name)?))),
+        "math.log10" => one(.Num(std.f64.log10(num_arg(args, 0, name)?))),
+        "bit.tobit" | "bit.bnot" | "bit.band" | "bit.bor" | "bit.bxor" | "bit.lshift" | "bit.rshift" | "bit.arshift" => one(.Num(bit_op(args, name)?)),
         "error" => {
             let v = arg(args, 0)
             match v {
@@ -541,27 +597,27 @@ fn library(mut vm: Vm, name: str, members: str) -> u64 {
     t
 }
 
-fn globals(mut vm: Vm, keys: Vec<Vec<u8>>, argv: Vec<Vec<u8>>) {
-    for name in "type tostring tonumber error assert pcall unpack select rawget rawset next pairs ipairs".split(" ") {
+fn globals(mut vm: Vm) {
+    for name in "type tostring tonumber error assert pcall xpcall unpack select rawget rawset rawequal next pairs ipairs setmetatable getmetatable".split(" ") {
         vm.globals.insert(name.clone(), .Native(name.clone()))
     }
-    let _ = library(mut vm, "redis", "call pcall error_reply status_reply sha1hex")
-    let _ = library(mut vm, "string", "len sub byte char rep upper lower find match gmatch gsub")
+    let redis = library(mut vm, "redis", "call pcall error_reply status_reply sha1hex log")
+    vm.set_field(redis, "LOG_DEBUG", .Num(0.0))
+    vm.set_field(redis, "LOG_VERBOSE", .Num(1.0))
+    vm.set_field(redis, "LOG_NOTICE", .Num(2.0))
+    vm.set_field(redis, "LOG_WARNING", .Num(3.0))
+    let _ = library(mut vm, "bit", "tobit bnot band bor bxor lshift rshift arshift")
+    let _ = library(mut vm, "string", "len sub byte char rep upper lower find match gmatch gsub format reverse")
     let _ = library(mut vm, "table", "insert remove getn sort concat unpack")
-    let _ = library(mut vm, "math", "floor ceil abs sqrt fmod min max")
+    let _ = library(mut vm, "math", "floor ceil abs sqrt fmod min max pow exp log log10")
     let math = vm.globals.lookup("math") ?? .Nil
-    if math is .Table(t) { vm.set_field(t, "huge", .Num(std.f64.INFINITY)) }
+    if math is .Table(t) {
+        vm.set_field(t, "huge", .Num(std.f64.INFINITY))
+        vm.set_field(t, "pi", .Num(std.f64.PI))
+    }
     let json = library(mut vm, "cjson", "encode decode")
     vm.set_field(json, "null", .Null)
     let _ = library(mut vm, "cmsgpack", "pack unpack")
-    let key_values: Vec<V> = []
-    for k in keys { key_values.push(.Str(k.clone())) }
-    let arg_values: Vec<V> = []
-    for a in argv { arg_values.push(.Str(a.clone())) }
-    let k = vm.list(move key_values)
-    let a = vm.list(move arg_values)
-    vm.globals.insert("KEYS", .Table(k))
-    vm.globals.insert("ARGV", .Table(a))
 }
 
 fn failure_reply(vm: Vm, value: V, sha: str) -> rdbx.Reply {
@@ -574,25 +630,3 @@ fn failure_reply(vm: Vm, value: V, sha: str) -> rdbx.Reply {
     }
 }
 
-/// Runs one `EVAL`; writes made before an error stay, as in Redis.
-pub fn run(mut db: rdbx.Db, source: Vec<u8>, keys: Vec<Vec<u8>>, argv: Vec<Vec<u8>>, sha: str) -> rdbx.Reply {
-    let chunk = try {
-        parse(source)?
-    } catch {
-        LuaError { value } => {
-            let msg = rdbx.text(display(value))
-            return .Error("ERR Error compiling script (new function): $msg")
-        }
-    }
-    let vm = Vm { db: rdbx.Db.new(), tables: [], funcs: [], scopes: [], globals: Map.new(), steps: 0, depth: 0 }
-    std.mem.swap(mut db, mut vm.db)
-    globals(mut vm, keys, argv)
-    let reply = try {
-        let v = execute(chunk, mut vm)?
-        to_reply(vm, v, 0)
-    } catch {
-        LuaError { value } => failure_reply(vm, value, sha),
-    }
-    std.mem.swap(mut db, mut vm.db)
-    reply
-}
