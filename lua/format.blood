@@ -32,8 +32,7 @@ fn register(mut vm: Vm, args: Vec<V>) fails { LuaError } {
 fn tostring(c: Chunk, mut vm: Vm, v: V) -> Vec<u8> fails { LuaError } {
     let mm = vm.meta(v, "__tostring")
     if mm is .Nil { return display(v) }
-    let values = call_value(c, mut vm, mm, one(v.clone()))?
-    display(if values.len() > 0 { values[0].clone() } else { .Nil })
+    display(first(call_value(c, mut vm, mm, [v.clone()])?))
 }
 
 fn in_base(s: Vec<u8>, base: u64) -> V {
@@ -77,145 +76,207 @@ fn to_bits32(x: f64) -> u64 {
     if m == m { m.to_u64() } else { 0 }
 }
 
-struct Spec { minus: bool, zero: bool, plus: bool, space: bool, alt: bool, width: u64, precision: Option<u64> }
+@derive(Copy)
+priv struct Spec { minus: bool, zero: bool, plus: bool, space: bool, alt: bool, width: u64, precision: Option<u64> }
 
-fn append(mut out: Vec<u8>, bytes: [u8]) { for b in bytes { out.push(b) } }
+/// The digits of a number, highest first; the first one counts tens to the power `exp`.
+priv struct Decimal { digits: Vec<u8>, exp: i64 }
 
-/// `%e`'s exponent with at least two digits, as C prints it.
-fn exponent_form(x: f64, precision: u64) -> str {
-    let s = std.text.fmt_f64_sci(x, precision)
-    let at = try { s.find("e")? } catch { _ => return s }
-    let head = s[0..at]
-    let tail = s[at + 1..s.len()]
-    let negative = tail.starts_with("-")
-    let digits = if negative || tail.starts_with("+") { tail[1..tail.len()] } else { tail[0..tail.len()] }
-    let pad = if digits.len() < 2 { "0" } else { "" }
-    let sign = if negative { "-" } else { "+" }
-    "${head}e$sign$pad$digits"
-}
-
-fn without_zeros(s: str) -> str {
-    let end = try { s.find("e")? } catch { _ => s.len() }
-    if !s[0..end].contains(".") { return s.clone() }
-    let cut = end
-    while s.byte(cut - 1) == '0' { cut -= 1 }
-    if s.byte(cut - 1) == '.' { cut -= 1 }
-    let head = s[0..cut]
-    let tail = s[end..s.len()]
-    "$head$tail"
-}
-
-fn general(x: f64, precision: u64, alt: bool) -> str {
-    let p: u64 = if precision == 0 { 1 } else { precision }
-    if x == 0.0 {
-        let s = std.text.fmt_f64_fixed_ties_even(x, p - 1)
-        return if alt { s } else { without_zeros(s) }
+/// Every decimal digit of `x`, which std's formatting stops short of. The sign is left out.
+priv fn exact(x: f64) -> Decimal {
+    let bits = std.f64.to_bits(x)
+    let raw = (bits >> 52) & 0x7ff
+    let m = (bits & 0xfffffffffffff) | (if raw == 0 { 0 } else { 1 << 52 })
+    let e = std.num.max(raw, 1).to_i64() - 1075
+    while e < 0 && m > 0 && m % 2 == 0 {
+        m /= 2
+        e += 1
     }
-    let sci = exponent_form(x, p - 1)
-    let at = try { sci.find("e")? } catch { _ => return sci }
-    let tail = sci[at + 1..sci.len()].clone()
-    let power = tail.replace("+", "").clone()
-    let exp = try { std.num.parse_i64(power)? } catch { _ => 0 }
-    let s = if exp < -4 || exp >= p.to_i64() { sci } else { std.text.fmt_f64_fixed_ties_even(x, (p.to_i64() - 1 - exp).to_u64()) }
-    if alt { s } else { without_zeros(s) }
+    // m * 2^e, where a negative power is m * 5^-e with the point moved -e places. Lowest digit first.
+    let digits: Vec<u8> = []
+    while m > 0 {
+        digits.push((m % 10).to_u8())
+        m /= 10
+    }
+    let by: u8 = if e < 0 { 5 } else { 2 }
+    for _ in 0..e.unsigned_abs() {
+        let carry: u8 = 0
+        for i in 0..digits.len() {
+            let n = digits[i] * by + carry
+            digits[i] = n % 10
+            carry = n / 10
+        }
+        if carry > 0 { digits.push(carry) }
+    }
+    let exp = if digits.len() == 0 { 0 } else { digits.len().to_i64() - 1 + std.num.min(e, 0) }
+    digits.reverse()
+    Decimal { digits, exp }
 }
 
-fn integer(x: f64, conv: u8, spec: Spec) -> str {
+/// Keeps the first `keep` digits, a tie going to the even one.
+priv fn round_to(mut d: Decimal, keep: i64) {
+    if keep < 0 {
+        d.digits.clear()
+        return
+    }
+    let n = keep.to_u64()
+    if n >= d.digits.len() { return }
+    let odd = n > 0 && d.digits[n - 1] % 2 == 1
+    let tie = d.digits[n] == 5 && !d.digits.view_of()[n + 1..].any { c => c != 0 }
+    let up = d.digits[n] > 5 || (d.digits[n] == 5 && (!tie || odd))
+    d.digits.truncate(n)
+    if !up { return }
+    for i in 0..n {
+        let at = n - 1 - i
+        if d.digits[at] < 9 {
+            d.digits[at] += 1
+            return
+        }
+        d.digits[at] = 0
+    }
+    d.digits.clear()
+    d.digits.push(1)
+    d.exp += 1
+}
+
+/// The digits `from..=to` places after the first one, `0` where there is none.
+priv fn push_digits(mut out: Vec<u8>, d: Decimal, from: i64, to: i64) {
+    for i in from..to + 1 { out.push('0' + (if i >= 0 { d.digits.get_cloned(i.to_u64()) ?? 0 } else { 0 })) }
+}
+
+/// `%f`.
+priv fn push_fixed(mut out: Vec<u8>, d: Decimal, precision: i64) {
+    push_digits(mut out, d, std.num.min(d.exp, 0), d.exp)
+    if precision > 0 { out.push('.') }
+    push_digits(mut out, d, d.exp + 1, d.exp + precision)
+}
+
+/// `%e`, with at least two exponent digits as C prints it.
+priv fn push_scientific(mut out: Vec<u8>, d: Decimal, precision: i64) {
+    push_digits(mut out, d, 0, 0)
+    if precision > 0 { out.push('.') }
+    push_digits(mut out, d, 1, precision)
+    out.push_str(if d.exp < 0 { "e-" } else { "e+" })
+    if d.exp.unsigned_abs() < 10 { out.push('0') }
+    out.push_u64(d.exp.unsigned_abs())
+}
+
+/// `%f`, `%e` and `%g` of a finite number, without its sign.
+priv fn real(x: f64, conv: u8, spec: Spec) -> Vec<u8> {
+    let d = exact(x)
+    let out: Vec<u8> = []
+    let precision = (spec.precision ?? 6).to_i64()
+    if conv == 'f' {
+        round_to(mut d, d.exp + 1 + precision)
+        push_fixed(mut out, d, precision)
+        return out
+    }
+    if conv == 'e' {
+        round_to(mut d, precision + 1)
+        push_scientific(mut out, d, precision)
+        return out
+    }
+    let places = std.num.max(precision, 1)
+    round_to(mut d, places)
+    // `%g` drops trailing zeros unless `#` asks for them.
+    while !spec.alt && places > 1 && places.to_u64() > d.digits.len() { places -= 1 }
+    while !spec.alt && places > 1 && d.digits[places.to_u64() - 1] == 0 { places -= 1 }
+    if d.exp < -4 || d.exp >= std.num.max(precision, 1) {
+        push_scientific(mut out, d, places - 1)
+    } else {
+        push_fixed(mut out, d, std.num.max(places - 1 - d.exp, 0))
+    }
+    out
+}
+
+priv fn integer(x: f64, conv: u8, spec: Spec) -> Vec<u8> {
     let n = x.to_i64()
     let base: u64 = if conv == 'x' || conv == 'X' { 16 } else if conv == 'o' { 8 } else { 10 }
     let signed = conv == 'd' || conv == 'i'
     // A negative number cast to unsigned is 0 on the arm64 build of Redis this is checked against.
-    let value = if signed { n.unsigned_abs() } else if n >= 0 { n.to_u64() } else { 0 }
+    let left = if signed { n.unsigned_abs() } else { std.num.max(n, 0).to_u64() }
     let digits = if conv == 'X' { "0123456789ABCDEF" } else { "0123456789abcdef" }
-    let rev: Vec<u8> = []
-    let left = value
+    // Lowest digit first.
+    let body: Vec<u8> = []
     loop {
-        rev.push(digits.byte(left % base))
+        body.push(digits.byte(left % base))
         left /= base
         if left == 0 { break }
     }
-    if spec.precision is .Some(p) { while rev.len() < p { rev.push('0') } }
-    let body: Vec<u8> = []
-    for i in 0..rev.len() { body.push(rev[rev.len() - 1 - i]) }
-    let sign = if !signed { "" } else if n < 0 { "-" } else if spec.plus { "+" } else if spec.space { " " } else { "" }
-    let text = rdbx.text(body)
-    "$sign$text"
+    while body.len() < (spec.precision ?? 0) { body.push('0') }
+    if signed && n < 0 { body.push('-') } else if signed && spec.plus { body.push('+') } else if signed && spec.space { body.push(' ') }
+    body.reverse()
+    body
 }
 
-fn quoted_literal(s: Vec<u8>) -> Vec<u8> {
-    let out: Vec<u8> = []
-    out.push('"')
-    for i in 0..s.len() {
-        let b = s[i]
-        if b == '"' || b == '\\' || b == '\n' {
-            out.push('\\')
-            out.push(b)
-        } else if b == '\r' {
-            append(mut out, b"\\r")
-        } else if b == 0 {
-            append(mut out, b"\\000")
-        } else {
-            out.push(b)
+priv fn quoted_literal(s: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = ['"']
+    for b in s {
+        match b {
+            '"' | '\\' | '\n' => {
+                out.push('\\')
+                out.push(b)
+            }
+            '\r' => out.push_str("\\r"),
+            0 => out.push_str("\\000"),
+            _ => out.push(b),
         }
     }
     out.push('"')
     out
 }
 
-fn padded(mut out: Vec<u8>, body: Vec<u8>, spec: Spec, numeric: bool) {
-    let fill = if spec.width > body.len() { spec.width - body.len() } else { 0 }
+priv fn padded(mut out: Vec<u8>, body: Vec<u8>, spec: Spec, numeric: bool) {
+    let fill = spec.width.saturating_sub(body.len())
     let zeros = spec.zero && numeric && !spec.minus
-    let start: u64 = 0
-    if zeros && body.len() > 0 && (body[0] == '-' || body[0] == '+' || body[0] == ' ') {
-        out.push(body[0])
-        start = 1
-    }
+    let start: u64 = if zeros && (body[0] == '-' || body[0] == '+' || body[0] == ' ') { 1 } else { 0 }
+    out.push_bytes(body.view_of()[..start])
     if !spec.minus { for _ in 0..fill { out.push(if zeros { '0' } else { ' ' }) } }
-    for i in start..body.len() { out.push(body[i]) }
+    out.push_bytes(body.view_of()[start..])
     if spec.minus { for _ in 0..fill { out.push(' ') } }
 }
 
-fn digits_at(f: Vec<u8>, mut i: u64) -> u64 {
+/// A width or precision, which Lua limits to two digits.
+priv fn digits_at(f: Vec<u8>, mut i: u64) -> u64 fails { LuaError } {
     let n: u64 = 0
-    while i < f.len() && f[i] >= '0' && f[i] <= '9' {
-        n = n * 10 + (f[i] - 48).to_u64()
+    let start = i
+    while std.text.is_ascii_digit(at_byte(f, i)) {
+        if i - start == 2 { fail err("invalid format (width or precision too long)") }
+        n = n * 10 + (f[i] - '0').to_u64()
         i += 1
     }
-    if n > 99 { 99 } else { n }
+    n
 }
 
 /// Lua 5.1's `string.format`.
-fn format(c: Chunk, mut vm: Vm, args: Vec<V>) -> Vec<u8> fails { LuaError } {
+priv fn format(args: Vec<V>) -> Vec<u8> fails { LuaError } {
     let f = str_arg(args, 0, "format")?
     let out: Vec<u8> = []
     let next: u64 = 1
     let i: u64 = 0
     while i < f.len() {
-        if f[i] != '%' {
+        if f[i] != '%' || at_byte(f, i + 1) == '%' {
             out.push(f[i])
-            i += 1
+            i += if f[i] == '%' { 2 } else { 1 }
             continue
         }
         i += 1
-        if i < f.len() && f[i] == '%' {
-            out.push('%')
-            i += 1
-            continue
-        }
         let spec = Spec { minus: false, zero: false, plus: false, space: false, alt: false, width: 0, precision: .None }
-        while i < f.len() {
-            if f[i] == '-' { spec.minus = true }
-            else if f[i] == '0' { spec.zero = true }
-            else if f[i] == '+' { spec.plus = true }
-            else if f[i] == ' ' { spec.space = true }
-            else if f[i] == '#' { spec.alt = true }
-            else { break }
+        loop {
+            match at_byte(f, i) {
+                '-' => spec.minus = true,
+                '0' => spec.zero = true,
+                '+' => spec.plus = true,
+                ' ' => spec.space = true,
+                '#' => spec.alt = true,
+                _ => break,
+            }
             i += 1
         }
-        spec.width = digits_at(f, mut i)
-        if i < f.len() && f[i] == '.' {
+        spec.width = digits_at(f, mut i)?
+        if at_byte(f, i) == '.' {
             i += 1
-            spec.precision = .Some(digits_at(f, mut i))
+            spec.precision = .Some(digits_at(f, mut i)?)
         }
         if i >= f.len() { fail err("invalid option '%' to 'format'") }
         let conv = f[i]
@@ -226,35 +287,32 @@ fn format(c: Chunk, mut vm: Vm, args: Vec<V>) -> Vec<u8> fails { LuaError } {
             let n = at + 1
             fail err("bad argument #$n to 'format' (no value)")
         }
-        if conv == 's' {
-            let v = arg(args, at)
-            if !(v is .Str(_) || v is .Num(_)) { fail bad_arg("format", at, "string") }
-            let body = display(v)
-            if spec.precision is .Some(p) && p < body.len() { body = body.slice(0, p) }
-            padded(mut out, body, spec, false)
-        } else if conv == 'q' {
-            let s = str_arg(args, at, "format")?
-            append(mut out, quoted_literal(s).view_of())
-        } else if conv == 'c' {
-            let body: Vec<u8> = []
-            body.push((num_arg(args, at, "format")?.to_i64() & 255).to_u8())
-            padded(mut out, body, spec, false)
-        } else if conv == 'd' || conv == 'i' || conv == 'x' || conv == 'X' || conv == 'o' || conv == 'u' {
-            let x = num_arg(args, at, "format")?
-            if !(x > -9.2e18 && x < 9.2e18) { fail err("bad argument to 'format' (number has no integer representation)") }
-            padded(mut out, rdbx.bytes(integer(x, conv, spec)), spec, true)
-        } else if conv == 'f' || conv == 'e' || conv == 'E' || conv == 'g' || conv == 'G' {
-            let x = num_arg(args, at, "format")?
-            let s = if !std.f64.is_finite(x) { rdbx.number(x) }
-                else if conv == 'f' { std.text.fmt_f64_fixed_ties_even(x, spec.precision ?? 6) }
-                else if conv == 'e' || conv == 'E' { exponent_form(x, spec.precision ?? 6) }
-                else { general(x, spec.precision ?? 6, spec.alt) }
-            if conv == 'E' || conv == 'G' { s = rdbx.upper(rdbx.bytes(s)) }
-            if x >= 0.0 && spec.plus { s = "+$s" } else if x >= 0.0 && spec.space { s = " $s" }
-            padded(mut out, rdbx.bytes(s), spec, true)
-        } else {
-            let shown = rdbx.text(f.slice(i - 1, i))
-            fail err("invalid option '%$shown' to 'format'")
+        match conv {
+            's' => {
+                let body = str_arg(args, at, "format")?
+                if spec.precision is .Some(p) { body.truncate(std.num.min(p, body.len())) }
+                padded(mut out, body, spec, false)
+            }
+            'q' => out.append_move(quoted_literal(str_arg(args, at, "format")?)),
+            'c' => padded(mut out, [(num_arg(args, at, "format")?.to_i64() & 255).to_u8()], spec, false),
+            'd' | 'i' | 'x' | 'X' | 'o' | 'u' => {
+                let x = num_arg(args, at, "format")?
+                if !(x > -9.2e18 && x < 9.2e18) { fail err("bad argument to 'format' (number has no integer representation)") }
+                padded(mut out, integer(x, conv, spec), spec, true)
+            }
+            'f' | 'e' | 'E' | 'g' | 'G' => {
+                let x = num_arg(args, at, "format")?
+                let digits = if std.f64.is_finite(x) { real(x, std.text.ascii_lower(conv), spec) } else { rdbx.bytes(rdbx.number(std.f64.abs(x))) }
+                let body: Vec<u8> = []
+                if std.f64.copysign(1.0, x) < 0.0 && !std.f64.is_nan(x) { body.push('-') } else if spec.plus { body.push('+') } else if spec.space { body.push(' ') }
+                body.append_move(move digits)
+                if conv == 'E' || conv == 'G' { for k in 0..body.len() { body[k] = std.text.ascii_upper(body[k]) } }
+                padded(mut out, body, spec, true)
+            }
+            _ => {
+                let shown = rdbx.text([conv])
+                fail err("invalid option '%$shown' to 'format'")
+            }
         }
     }
     out

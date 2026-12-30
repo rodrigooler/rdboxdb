@@ -1,0 +1,89 @@
+# Lua library numbers
+eval "return string.rep('abc', 1e19)" 0
+eval "return string.rep('', 1e19)" 0
+eval "return string.rep('abc', -1e19)" 0
+eval "return unpack({}, -1e19, 1e19)" 0
+eval "return unpack({}, 1e19, 1e19)" 0
+eval "return {unpack({1,2,3}, 2)}" 0
+eval "return {select(-1, 1, 2, 3)}" 0
+eval "return select('#', unpack({}, 1, 100))" 0
+eval "return string.sub('abc', -1e19, 1e19)" 0
+eval "return string.byte('abc', 1e19)" 0
+eval "return pcall(table.concat, {}, ',', 1e19, 1e19)" 0
+eval "return table.insert({1}, -1e15, 'x')" 0
+eval "return table.remove({1}, -1e15)" 0
+eval "return table.remove({1}, 1e19)" 0
+eval "return string.format('%5.2f|%05d|%-5s|', 1.005, 42, 'ab')" 0
+eval "return string.format('%.20f', 0.1)" 0
+eval "return string.format('%.99f', 0.1)" 0
+eval "return string.format('%.30f', 1e20)" 0
+eval "return string.format('%.20f', 123456.789)" 0
+eval "return string.format('%.25e', 0.1)" 0
+# Lua recursion
+eval "local t = {} setmetatable(t, {__index = function(_, k) return k end}) return t.x" 0
+eval "local t = {} for i = 1, 5 do t[i] = i t['k' .. i] = i end for k in pairs(t) do t[k] = nil end return next(t) == nil" 0
+eval "local t = {} for i = 1, 5 do t[i] = i end for k in pairs(t) do t[k] = nil end return #t" 0
+eval "local t = {1, 2, 3} t[3] = nil t[2] = nil t[4] = 4 return #t" 0
+eval "local t = {1, 2, 3} t[3] = nil t[3] = 5 return {#t, t[3]}" 0
+eval "return {string.find('abc', '()b')}" 0
+eval "return {string.match('hello world', '()wor()')}" 0
+eval "return {string.gsub('abc', '()', '%1')}" 0
+eval "return (string.gsub('abc', '()(.)', function(p, c) return p .. c end))" 0
+eval "return (pcall(string.find, 'a', '(()'))" 0
+eval "return {string.find('a.b', '.', 1, true)}" 0
+eval "return {string.match('key=val', '(%w+)=(%w+)')}" 0
+eval "return {string.match('  x', '^%s*(.-)%s*$')}" 0
+eval "return {string.find('THE (quick) fox', '%((%a+)%)')}" 0
+eval "return string.gsub('hello world', 'o', '0', 1)" 0
+eval "return {string.match('aa', '(a)%1')}" 0
+eval "return {string.find('THE (quick) fox', '%f[%a]%a+', 2)}" 0
+eval "return string.match('f(a(b)c)d', '%b()')" 0
+eval "return string.gsub('abc', '%w', '%0%0')" 0
+eval "return string.match('x]y', '[]]')" 0
+eval "return string.match('x-y', '[a%-]')" 0
+eval "return {string.find('', '')}" 0
+eval "return #string.match(string.rep('a', 3000), 'a*a*b?')" 0
+# Lua tables that point at themselves
+eval "local t = {} setmetatable(t, {__index = t}) return (pcall(function() return t.x end))" 0
+eval "local t = {} setmetatable(t, {__newindex = t}) return (pcall(function() t.x = 1 end))" 0
+eval "local t = {} setmetatable(t, {__call = t}) return (pcall(t))" 0
+eval "local t = {} setmetatable(t, {__tostring = tostring}) return (pcall(tostring, t))" 0
+eval "local function f() return f() + 1 end return (pcall(f))" 0
+eval "local function f(n) if n == 0 then return 0 end return 1 + f(n - 1) end return f(150)" 0
+eval "local t = {} t[1] = t return (pcall(cjson.encode, t))" 0
+eval "local t = {3, 1, 2} table.sort(t, function(a, b) return a > b end) return t" 0
+eval "local t = {} for i = 1, 500 do t[i] = (i * 7919) % 1000 end table.sort(t) return {t[1], t[250], t[500]}" 0
+eval "local t = {1, 2} table.insert(t, 1, 0) table.insert(t, 9, 5) return t" 0
+eval "return {table.remove({1, 2, 3}, 1), table.remove({}), table.remove({1, 2}, 0)}" 0
+# Lua number formats
+eval "return string.format('%.0f', 0.5) .. ' ' .. string.format('%.0f', 1.5) .. ' ' .. string.format('%.0f', 2.5) .. ' ' .. string.format('%.0f', 0.4) .. ' ' .. string.format('%.0f', -0.5) .. ' ' .. string.format('%.0f', 1e22)" 0
+eval "return string.format('%.2f', 0.005) .. ' ' .. string.format('%.2f', 1.005) .. ' ' .. string.format('%.2f', 2.675) .. ' ' .. string.format('%.2f', math.huge) .. ' ' .. string.format('%.2f', -math.huge) .. ' ' .. string.format('%.2f', 99.999)" 0
+eval "return string.format('%5.1f|', 9.96) .. ' ' .. string.format('%5.1f|', -9.96)" 0
+eval "return string.format('%+.3f', 1) .. ' ' .. string.format('%+.3f', -1) .. ' ' .. string.format('%+.3f', 0)" 0
+eval "return string.format('%e', 0) .. ' ' .. string.format('%e', 1) .. ' ' .. string.format('%e', 12345.678) .. ' ' .. string.format('%e', 1e-300) .. ' ' .. string.format('%e', 9.9999999e9)" 0
+eval "return string.format('%.0e', 15) .. ' ' .. string.format('%.0e', 25)" 0
+eval "return string.format('%g', 0) .. ' ' .. string.format('%g', 100000) .. ' ' .. string.format('%g', 1000000) .. ' ' .. string.format('%g', 1e15) .. ' ' .. string.format('%g', 0.0001) .. ' ' .. string.format('%g', 0.00001) .. ' ' .. string.format('%g', 1.5) .. ' ' .. string.format('%g', 123456789) .. ' ' .. string.format('%g', 0.1) .. ' ' .. string.format('%g', 1e100) .. ' ' .. string.format('%g', 1e-10)" 0
+eval "return string.format('%.3g', 1234) .. ' ' .. string.format('%.3g', 0.00012345) .. ' ' .. string.format('%.3g', 999.9)" 0
+eval "return string.format('%#g', 1)" 0
+eval "return string.format('%.14g', 0.1) .. ' ' .. string.format('%.14g', 3.14159265358979) .. ' ' .. string.format('%.14g', 1e14) .. ' ' .. string.format('%.14g', 1e13)" 0
+eval "return string.format('%G', 1e-10)" 0
+eval "return string.format('%.17g', 0.1) .. ' ' .. string.format('%.17g', 1e23)" 0
+eval "return string.format('%.40g', 0.1)" 0
+eval "return string.format('%06.2f', 3.14159) .. ' ' .. string.format('%06.2f', -3.14159)" 0
+eval "return string.format('%-8.2f|', 3.14159)" 0
+eval "return string.format('%5d|', 42) .. ' ' .. string.format('%5d|', -42)" 0
+eval "return string.format('%-5d|', 42)" 0
+eval "return string.format('%05d', -42)" 0
+eval "return string.format('%x', 255)" 0
+eval "return string.format('%X', 255)" 0
+eval "return string.format('%o', 8)" 0
+eval "return string.format('%.5d', 42)" 0
+eval "return string.format('%c', 65)" 0
+eval "return string.format('%u', 7)" 0
+eval "return string.format('%i', 3.9)" 0
+eval "return string.format('%.99f', 1e-99) .. ' ' .. string.format('%.99f', 5e-324)" 0
+eval "return string.format('%99.99f', 1e308)" 0
+eval "return {string.format('%q', 'a\\nb')}" 0
+eval "return {string.format('%5s|%-5s|%.2s|%%', 'ab', 'ab', 'abc')}" 0
+eval "return (pcall(string.format, '%99999999999999999999999d', 1))" 0
+eval "return (pcall(string.format, '%.100f', 1))" 0

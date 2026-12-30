@@ -51,59 +51,54 @@ fn varargs(vm: Vm, scope: u64) -> Vec<V> {
     }
 }
 
+/// How many `__index` or `__newindex` tables are followed, as in Redis.
+const MAX_CHAIN: u64 = 100
+
 fn index_value(c: Chunk, mut vm: Vm, obj: V, key: V) -> V fails { LuaError } {
-    tick(mut vm)?
-    match obj {
-        .Table(t) => {
-            let v = vm.get(t, key)
-            if !(v is .Nil) { return v }
-            let mm = vm.meta(obj, "__index")
-            match mm {
-                .Nil => .Nil,
-                .Func(_) | .Native(_) => first(call_value(c, mut vm, mm, pair(obj.clone(), key.clone()))?),
-                _ => index_value(c, mut vm, mm, key)?,
+    loop (at: V = obj.clone(), left: u64 = MAX_CHAIN) {
+        if left == 0 { fail err("loop in gettable") }
+        let next = match at {
+            .Table(t) => {
+                let v = vm.get(t, key)
+                if !(v is .Nil) { return v }
+                vm.meta(at, "__index")
+            }
+            .Str(_) => vm.globals.lookup("string") ?? .Nil,
+            _ => {
+                let t = type_name(at)
+                let k = rdbx.text(display(key))
+                fail err("attempt to index a $t value (field '$k')")
             }
         }
-        .Str(_) => {
-            let lib = read_name(vm, NONE, "string")?
-            if lib is .Table(t) { vm.get(t, key) } else { .Nil }
+        match next {
+            .Nil => return .Nil,
+            .Func(_) | .Native(_) => return first(call_value(c, mut vm, next, [move at, key.clone()])?),
+            _ => {}
         }
-        _ => {
-            let t = type_name(obj)
-            let k = rdbx.text(display(key))
-            fail err("attempt to index a $t value (field '$k')")
-        }
+        continue(move next, left - 1)
     }
 }
 
-fn first(move values: Vec<V>) -> V { if values.len() == 0 { .Nil } else { values[0].clone() } }
-
-fn pair(move a: V, move b: V) -> Vec<V> {
-    let out: Vec<V> = []
-    out.push(move a)
-    out.push(move b)
-    out
-}
+fn first(move values: Vec<V>) -> V { values.try_remove(0) ?? .Nil }
 
 /// Stores `obj[key] = val`, going through `__newindex` when the key is absent.
 fn store_index(c: Chunk, mut vm: Vm, obj: V, key: V, move val: V) fails { LuaError } {
-    tick(mut vm)?
-    let .Table(t) = obj else {
-        let ty = type_name(obj)
-        fail err("attempt to index a $ty value")
-    }
-    let mm = vm.meta(obj, "__newindex")
-    if mm is .Nil || !(vm.get(t, key) is .Nil) {
-        vm.set(t, key.clone(), move val)?
-        return
-    }
-    match mm {
-        .Func(_) | .Native(_) => {
-            let args = pair(obj.clone(), key.clone())
-            args.push(move val)
-            let _ = call_value(c, mut vm, mm, move args)?
+    loop (at: V = obj.clone(), left: u64 = MAX_CHAIN) {
+        if left == 0 { fail err("loop in settable") }
+        let .Table(t) = at else {
+            let ty = type_name(at)
+            fail err("attempt to index a $ty value")
         }
-        _ => store_index(c, mut vm, mm, key, move val)?,
+        let next = vm.meta(at, "__newindex")
+        if next is .Nil || !(vm.get(t, key) is .Nil) {
+            vm.set(t, key, move val)?
+            return
+        }
+        if next is .Func(_) || next is .Native(_) {
+            let _ = call_value(c, mut vm, next, [move at, key.clone(), move val])?
+            return
+        }
+        continue(move next, left - 1)
     }
 }
 
@@ -112,7 +107,7 @@ fn meta_binary(c: Chunk, mut vm: Vm, event: str, a: V, b: V) -> Option<V> fails 
     let mm = vm.meta(a, event)
     if mm is .Nil { mm = vm.meta(b, event) }
     if mm is .Nil { return .None }
-    .Some(first(call_value(c, mut vm, mm, pair(a.clone(), b.clone()))?))
+    .Some(first(call_value(c, mut vm, mm, [a.clone(), b.clone()])?))
 }
 
 fn compare(c: Chunk, mut vm: Vm, a: V, b: V, or_equal: bool) -> bool fails { LuaError } {
@@ -144,12 +139,11 @@ fn event_of(op: str) -> str {
 }
 
 pub fn call_value(c: Chunk, mut vm: Vm, f: V, move args: Vec<V>) -> Vec<V> fails { LuaError } {
-    tick(mut vm)?
+    enter(mut vm)?
+    defer { vm.depth -= 1 }
     match f {
         .Native(name) => native(c, mut vm, name, args)?,
         .Func(id) => {
-            vm.depth += 1
-            if vm.depth > MAX_DEPTH { fail err("stack overflow") }
             let proto = vm.funcs[id].proto
             let parent = vm.funcs[id].scope
             let funcs = vm.funcs.len()
@@ -162,7 +156,6 @@ pub fn call_value(c: Chunk, mut vm: Vm, f: V, move args: Vec<V>) -> Vec<V> fails
             }
             let flow = exec_block(c, mut vm, scope, c.protos[proto].body)?
             close_scope(mut vm, scope, funcs)
-            vm.depth -= 1
             match flow {
                 .Ret(values) => values.clone(),
                 _ => [],
@@ -170,13 +163,12 @@ pub fn call_value(c: Chunk, mut vm: Vm, f: V, move args: Vec<V>) -> Vec<V> fails
         }
         _ => {
             let mm = vm.meta(f, "__call")
-            if mm is .Nil {
+            if !(mm is .Func(_) || mm is .Native(_)) {
                 let t = type_name(f)
                 fail err("attempt to call a $t value")
             }
-            let all: Vec<V> = []
-            all.push(f.clone())
-            for v in args { all.push(v.clone()) }
+            let all: Vec<V> = [f.clone()]
+            all.append_move(move args)
             call_value(c, mut vm, mm, move all)?
         }
     }
@@ -291,7 +283,8 @@ fn binary_op(c: Chunk, mut vm: Vm, scope: u64, op: str, l: u64, r: u64) -> V fai
 }
 
 fn eval(c: Chunk, mut vm: Vm, scope: u64, e: u64) -> V fails { LuaError } {
-    tick(mut vm)?
+    enter(mut vm)?
+    defer { vm.depth -= 1 }
     match c.exps[e] {
         .Nil => .Nil,
         .True => .Bool(true),
@@ -430,7 +423,8 @@ fn generic_for(c: Chunk, mut vm: Vm, scope: u64, names: Vec<str>, exps: Vec<u64>
 }
 
 fn exec_stat(c: Chunk, mut vm: Vm, scope: u64, s: u64) -> Flow fails { LuaError } {
-    tick(mut vm)?
+    enter(mut vm)?
+    defer { vm.depth -= 1 }
     match c.stats[s] {
         .Local { names, exps } => {
             let values = eval_list(c, mut vm, scope, exps)?

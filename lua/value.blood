@@ -64,7 +64,15 @@ pub struct Vm {
 
 /// Runaway scripts stop here instead of hanging the single-threaded server.
 const MAX_STEPS: u64 = 20_000_000
-const MAX_DEPTH: u64 = 160
+/// Nested expressions, blocks and calls; far below what the native stack holds.
+const MAX_DEPTH: u64 = 1500
+
+/// One level deeper in the evaluator; every caller takes the level back with `defer`.
+pub fn enter(mut vm: Vm) fails { LuaError } {
+    tick(mut vm)?
+    if vm.depth >= MAX_DEPTH { fail err("stack overflow") }
+    vm.depth += 1
+}
 
 pub fn tick(mut vm: Vm) fails { LuaError } {
     vm.steps += 1
@@ -220,31 +228,24 @@ pub fn Vm.set_field(mut vm: Vm, t: u64, name: str, move val: V) {
 /// The pair after `key` in traversal order: array part first, then the map.
 pub fn Vm.after(vm: Vm, t: u64, key: V) -> Vec<V> fails { LuaError } {
     let n = vm.tables[t].arr.len()
-    let start: u64 = 0
-    if key is .Nil {
-        start = 0
+    let start = if key is .Nil {
+        0
     } else if array_index(key) is .Some(i) && i < n {
-        start = i + 1
+        i + 1
+    } else if vm.tables[t].map.index_of_opt(key_of(key)) is .Some(at) {
+        n + at + 1
+    } else if array_index(key).is_some() {
+        // The loop body cleared it and the array shrank past it.
+        n
     } else {
-        let k = key_of(key)
-        if vm.tables[t].map.index_of_opt(k) is .Some(at) { start = n + at + 1 } else { fail err("invalid key to 'next'") }
+        fail err("invalid key to 'next'")
     }
-    let out: Vec<V> = []
     for i in start..n {
-        if !(vm.tables[t].arr[i] is .Nil) {
-            out.push(.Num((i + 1).to_f64()))
-            out.push(vm.tables[t].arr[i].clone())
-            return out
-        }
+        if !(vm.tables[t].arr[i] is .Nil) { return [.Num((i + 1).to_f64()), vm.tables[t].arr[i].clone()] }
     }
     let pairs = vm.tables[t].map.values_view()
-    for i in (if start > n { start - n } else { 0 })..pairs.len() {
-        if !(pairs[i].val is .Nil) {
-            out.push(pairs[i].key.clone())
-            out.push(pairs[i].val.clone())
-            return out
-        }
+    for i in start.saturating_sub(n)..pairs.len() {
+        if !(pairs[i].val is .Nil) { return [pairs[i].key.clone(), pairs[i].val.clone()] }
     }
-    out.push(.Nil)
-    out
+    [.Nil]
 }

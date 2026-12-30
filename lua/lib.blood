@@ -28,6 +28,11 @@ fn int_arg(args: Vec<V>, i: u64, name: str, fallback: i64) -> i64 fails { LuaErr
     floor(num_arg(args, i, name)?).to_i64()
 }
 
+/// A count or position that Lua 5.1 reads into a C `int`, so a huge one wraps.
+priv fn count_arg(args: Vec<V>, i: u64, name: str, fallback: i64) -> i64 fails { LuaError } {
+    int_arg(args, i, name, fallback)?.to_i32().to_i64()
+}
+
 fn one(move v: V) -> Vec<V> {
     let out: Vec<V> = []
     out.push(move v)
@@ -123,7 +128,6 @@ fn redis_command(mut vm: Vm, args: Vec<V>) -> V fails { LuaError } {
 fn protected(c: Chunk, mut vm: Vm, args: Vec<V>) -> Vec<V> fails { LuaError } {
     let rest: Vec<V> = []
     for i in 1..args.len() { rest.push(args[i].clone()) }
-    let depth = vm.depth
     let func = arg(args, 0)
     let out: Vec<V> = []
     try {
@@ -132,7 +136,6 @@ fn protected(c: Chunk, mut vm: Vm, args: Vec<V>) -> Vec<V> fails { LuaError } {
         for v in values { out.push(v.clone()) }
     } catch {
         LuaError { value } => {
-            vm.depth = depth
             out.push(.Bool(false))
             out.push(value.clone())
         }
@@ -159,12 +162,10 @@ fn captured(s: Vec<u8>, m: Match) -> Vec<V> {
     if m.captures.len() > 0 { m.captures.clone() } else { one(.Str(s.view_of()[m.from..m.to].to_vec())) }
 }
 
-fn plain_find(s: Vec<u8>, p: Vec<u8>, from: u64) -> Option<u64> {
-    if p.len() > s.len() { return .None }
-    for i in from..=s.len() - p.len() {
-        if s.view_of()[i..i + p.len()].to_vec() == p { return .Some(i) }
-    }
-    .None
+fn plain_find(s: [u8], p: [u8], from: u64) -> Option<u64> {
+    if p.len() == 0 { return .Some(from) }
+    let at = std.bytes.find(s, from, s.len(), p)
+    if at < s.len() { .Some(at) } else { .None }
 }
 
 fn replacement(c: Chunk, mut vm: Vm, s: Vec<u8>, m: Match, repl: V, mut out: Vec<u8>) fails { LuaError } {
@@ -210,13 +211,13 @@ fn gsub(c: Chunk, mut vm: Vm, args: Vec<V>) -> Vec<V> fails { LuaError } {
     let s = str_arg(args, 0, "gsub")?
     let p = str_arg(args, 1, "gsub")?
     let repl = arg(args, 2)
-    let limit = int_arg(args, 3, "gsub", 1_000_000_000)?
+    let limit = count_arg(args, 3, "gsub", 1_000_000_000)?
     let caret: u8 = '^'
     let anchored = p.len() > 0 && p[0] == caret
     let out: Vec<u8> = []
     let done = loop (at: u64 = 0, n: i64 = 0) {
         if n >= limit { break (at, n) }
-        if search(s, p, at)? is .Some(m) {
+        if search(mut vm, s, p, at)? is .Some(m) {
             for i in at..m.from { out.push(s[i]) }
             replacement(c, mut vm, s, m, repl, mut out)?
             if m.to > m.from {
@@ -260,10 +261,10 @@ fn string_function(c: Chunk, mut vm: Vm, name: str, args: Vec<V>) -> Vec<V> fail
         }
         "string.rep" => {
             let s = str_arg(args, 0, name)?
-            let n = int_arg(args, 1, name, 0)?
-            if n > 0 && s.len() * n.to_u64() > 8_000_000 { fail err("string.rep result too large") }
-            let out: Vec<u8> = []
-            for _ in 0..(std.num.max(n, 0)).to_u64() { for b in s { out.push(b) } }
+            let n = std.num.max(count_arg(args, 1, name, 0)?, 0).to_u64()
+            if s.len() * n > 8_000_000 { fail err("string.rep result too large") }
+            let out: Vec<u8> = Vec.with_capacity(s.len() * n)
+            if s.len() > 0 { for _ in 0..n { out.push_bytes(s) } }
             one(.Str(out))
         }
         "string.upper" | "string.lower" => {
@@ -284,7 +285,7 @@ fn string_function(c: Chunk, mut vm: Vm, name: str, args: Vec<V>) -> Vec<V> fail
                 if plain_find(s, p, init) is .Some(i) { return two(.Num((i + 1).to_f64()), .Num((i + p.len()).to_f64())) }
                 return one(.Nil)
             }
-            if search(s, p, init)? is .Some(m) {
+            if search(mut vm, s, p, init)? is .Some(m) {
                 let out = two(.Num((m.from + 1).to_f64()), .Num(m.to.to_f64()))
                 for v in m.captures { out.push(v.clone()) }
                 return out
@@ -295,7 +296,7 @@ fn string_function(c: Chunk, mut vm: Vm, name: str, args: Vec<V>) -> Vec<V> fail
             let s = str_arg(args, 0, name)?
             let p = str_arg(args, 1, name)?
             let init = init_at(s.len(), int_arg(args, 2, name, 1)?)
-            if search(s, p, init)? is .Some(m) { captured(s, m) } else { one(.Nil) }
+            if search(mut vm, s, p, init)? is .Some(m) { captured(s, m) } else { one(.Nil) }
         }
         "string.gmatch" => {
             // Every match up front, walked by the list iterator.
@@ -304,7 +305,7 @@ fn string_function(c: Chunk, mut vm: Vm, name: str, args: Vec<V>) -> Vec<V> fail
             let found: Vec<V> = []
             loop (at: u64 = 0) {
                 if at > s.len() { break }
-                if search(s, p, at)? is .Some(m) {
+                if search(mut vm, s, p, at)? is .Some(m) {
                     found.push(.Table(vm.list(captured(s, m))))
                     continue(if m.to > m.from { m.to } else { m.to + 1 })
                 }
@@ -330,9 +331,10 @@ fn table_insert(mut vm: Vm, args: Vec<V>) fails { LuaError } {
         vm.set(t, .Num((n + 1).to_f64()), arg(args, 1))?
         return
     }
-    let at = int_arg(args, 1, "insert", 1)?
+    let at = count_arg(args, 1, "insert", 1)?
     loop (i: i64 = n.to_i64()) {
         if i < at { break }
+        tick(mut vm)?
         let v = vm.get(t, .Num(i.to_f64()))
         vm.set(t, .Num((i + 1).to_f64()), move v)?
         continue(i - 1)
@@ -344,46 +346,37 @@ fn table_remove(mut vm: Vm, args: Vec<V>) -> V fails { LuaError } {
     let t = table_arg(args, 0, "remove")?
     let n = table_length(vm, t).to_i64()
     if n == 0 { return .Nil }
-    let at = int_arg(args, 1, "remove", n)?
+    let at = count_arg(args, 1, "remove", n)?
+    if at < 1 || at > n { return .Nil }
     let removed = vm.get(t, .Num(at.to_f64()))
-    loop (i: i64 = at) {
-        if i >= n { break }
+    for i in at..n {
         let v = vm.get(t, .Num((i + 1).to_f64()))
         vm.set(t, .Num(i.to_f64()), move v)?
-        continue(i + 1)
     }
-    if at <= n { vm.set(t, .Num(n.to_f64()), .Nil)? }
+    vm.set(t, .Num(n.to_f64()), .Nil)?
     removed
 }
 
-/// Insertion sort, so a Lua comparator can be called between steps.
+fn before(c: Chunk, mut vm: Vm, by: V, a: V, b: V) -> bool fails { LuaError } {
+    tick(mut vm)?
+    if by is .Nil { less(a, b, false)? } else { truthy(first(call_value(c, mut vm, by, [a.clone(), b.clone()])?)) }
+}
+
 fn table_sort(c: Chunk, mut vm: Vm, args: Vec<V>) fails { LuaError } {
     let t = table_arg(args, 0, "sort")?
     let by = arg(args, 1)
-    let n = table_length(vm, t)
-    for i in 2..=n {
-        let item = vm.get(t, .Num(i.to_f64()))
-        let at = loop (k: u64 = i - 1) {
-            if k == 0 { break 1 }
-            let other = vm.get(t, .Num(k.to_f64()))
-            let before = if by is .Nil {
-                less(item, other, false)?
-            } else {
-                let values = call_value(c, mut vm, by, two(item.clone(), other.clone()))?
-                values.len() > 0 && truthy(values[0])
-            }
-            if !before { break k + 1 }
-            vm.set(t, .Num((k + 1).to_f64()), other.clone())?
-            continue(k - 1)
-        }
-        vm.set(t, .Num(at.to_f64()), move item)?
-    }
+    // The comparator may use the machine, so it sorts a copy.
+    let items = vm.tables[t].arr.clone()
+    items.sort_by { a, b =>
+        if before(c, mut vm, by, a, b)? { .Less } else if before(c, mut vm, by, b, a)? { .Greater } else { .Equal }
+    }?
+    vm.tables[t].arr = move items
 }
 
 fn unpack(vm: Vm, args: Vec<V>) -> Vec<V> fails { LuaError } {
     let t = table_arg(args, 0, "unpack")?
-    let from = int_arg(args, 1, "unpack", 1)?
-    let to = int_arg(args, 2, "unpack", table_length(vm, t).to_i64())?
+    let from = count_arg(args, 1, "unpack", 1)?
+    let to = count_arg(args, 2, "unpack", table_length(vm, t).to_i64())?
     if to - from >= 8000 { fail err("too many results to unpack") }
     let out: Vec<V> = []
     loop (i: i64 = from) {
@@ -460,7 +453,7 @@ pub fn native(c: Chunk, mut vm: Vm, name: str, args: Vec<V>) -> Vec<V> fails { L
             register(mut vm, args)?
             []
         }
-        "string.format" => one(.Str(format(c, mut vm, args)?)),
+        "string.format" => one(.Str(format(args)?)),
         "string.reverse" => {
             let s = str_arg(args, 0, name)?
             let out: Vec<u8> = []
@@ -489,7 +482,7 @@ pub fn native(c: Chunk, mut vm: Vm, name: str, args: Vec<V>) -> Vec<V> fails { L
         "unpack" | "table.unpack" => unpack(vm, args)?,
         "select" => {
             if arg(args, 0) is .Str(s) && rdbx.text(s) == "#" { return one(.Num((args.len() - 1).to_f64())) }
-            let n = int_arg(args, 0, name, 1)?
+            let n = count_arg(args, 0, name, 1)?
             let from = if n < 0 { std.num.max(args.len().to_i64() + n, 1) } else { std.num.max(n, 1) }
             let out: Vec<V> = []
             for i in from.to_u64()..args.len() { out.push(args[i].clone()) }
@@ -544,8 +537,8 @@ pub fn native(c: Chunk, mut vm: Vm, name: str, args: Vec<V>) -> Vec<V> fails { L
         "table.concat" => {
             let t = table_arg(args, 0, name)?
             let sep: Vec<u8> = if arg(args, 1) is .Nil { [] } else { str_arg(args, 1, name)? }
-            let from = int_arg(args, 2, name, 1)?
-            let to = int_arg(args, 3, name, table_length(vm, t).to_i64())?
+            let from = count_arg(args, 2, name, 1)?
+            let to = count_arg(args, 3, name, table_length(vm, t).to_i64())?
             let out: Vec<u8> = []
             loop (i: i64 = from) {
                 if i > to { break }
