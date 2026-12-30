@@ -2,12 +2,7 @@ namespace rdbx
 
 const MAX_ARGS: u64 = 1_048_576
 const MAX_BULK: u64 = 67_108_864
-
-/// One parsed request and how many bytes of input it took.
-pub struct Request {
-    args: Vec<Vec<u8>>
-    used: u64
-}
+const KEEP_ARG: u64 = 4096
 
 pub struct Protocol { msg: str }
 
@@ -26,38 +21,79 @@ fn length(b: [u8], limit: u64) -> u64 fails { Protocol } {
     n
 }
 
-/// Parses one RESP array of bulk strings, or an inline command; `None` needs more input.
-pub fn parse_request(b: [u8]) -> Option<Request> fails { Protocol } {
-    if b.len() == 0 { return .None }
-    let star: u8 = '*'
-    let dollar: u8 = '$'
-    if b[0] != star {
+/// The number between `at` and the next `\r\n`, leaving `at` after it; `None` needs more input.
+fn header(b: [u8], mut at: u64, limit: u64) -> Option<u64> fails { Protocol } {
+    let n: u64 = 0
+    for i in at..b.len() {
+        let c = b[i]
+        if c >= '0' && c <= '9' && n <= limit {
+            n = n * 10 + (c - '0').to_u64()
+            continue
+        }
+        if c == '\r' && i > at && n <= limit {
+            if i + 1 >= b.len() { return .None }
+            at = i + 2
+            return .Some(n)
+        }
+        // Anything else is rare: a `+` sign, or a length to refuse once its line is complete.
+        let end = if line_end(b, i) is .Some(e) { e } else { return .None }
+        n = length(b[at..end], limit)?
+        at = end + 2
+        return .Some(n)
+    }
+    .None
+}
+
+/// Sets argument `i`, in the buffer an earlier request left there.
+fn set_arg(mut args: Vec<Vec<u8>>, mut spare: Vec<Vec<u8>>, i: u64, b: [u8]) {
+    if i == args.len() { args.push(try { spare.pop()? } catch { _ => [] }) }
+    // One huge argument must not stay allocated for good.
+    if args[i].cap() > KEEP_ARG { args[i] = [] }
+    args[i].clear()
+    args[i].push_bytes(b)
+}
+
+/// Parses the RESP array of bulk strings, or the inline command, at `at` into `args`.
+/// Returns where the next request starts; `None` needs more input. `args` and `spare` keep their buffers
+/// between requests, so a small command allocates nothing.
+pub fn parse_request(b: [u8], from: u64, mut args: Vec<Vec<u8>>, mut spare: Vec<Vec<u8>>) -> Option<u64> fails { Protocol } {
+    if from >= b.len() { return .None }
+    let used: u64 = 0
+    let next = if b[from] != '*' {
         let nl: u8 = '\n'
-        let end = loop (i: u64 = 0) {
+        let end = loop (i: u64 = from) {
             if i >= b.len() { return .None }
             if b[i] == nl { break i }
             continue(i + 1)
         }
-        let args: Vec<Vec<u8>> = []
-        let line = text(b[0..end])
-        for word in line.trim().split(" ") { if word.len() > 0 { args.push(bytes(word)) } }
-        return .Some(Request { args, used: end + 1 })
+        let line = text(b[from..end])
+        for word in line.trim().split(" ") {
+            if word.len() > 0 {
+                set_arg(mut args, mut spare, used, word)
+                used += 1
+            }
+        }
+        end + 1
+    } else {
+        let at = from + 1
+        let count = if header(b, mut at, MAX_ARGS)? is .Some(n) { n } else { return .None }
+        for i in 0..count {
+            if at >= b.len() { return .None }
+            if b[at] != '$' { fail Protocol { msg: "ERR Protocol error: expected '$$'" } }
+            at += 1
+            let n = if header(b, mut at, MAX_BULK)? is .Some(n) { n } else { return .None }
+            if at + n + 2 > b.len() { return .None }
+            set_arg(mut args, mut spare, i, b[at..at + n])
+            at += n + 2
+        }
+        used = count
+        at
     }
-    let head = if line_end(b, 1) is .Some(e) { e } else { return .None }
-    let count = length(b[1..head], MAX_ARGS)?
-    let args: Vec<Vec<u8>> = []
-    let at = head + 2
-    for _ in 0..count {
-        if at >= b.len() { return .None }
-        if b[at] != dollar { fail Protocol { msg: "ERR Protocol error: expected '$$'" } }
-        let end = if line_end(b, at + 1) is .Some(e) { e } else { return .None }
-        let n = length(b[at + 1..end], MAX_BULK)?
-        let from = end + 2
-        if from + n + 2 > b.len() { return .None }
-        args.push(b[from..from + n].to_vec())
-        at = from + n + 2
+    while args.len() > used {
+        let extra = try { args.pop()? } catch { _ => [] }
+        if spare.len() < 16 { spare.push(move extra) }
     }
-    .Some(Request { args, used: at })
+    .Some(next)
 }
 
 fn line(mut out: std.bytes.Bytes, lead: u8, body: str) {
@@ -66,7 +102,11 @@ fn line(mut out: std.bytes.Bytes, lead: u8, body: str) {
     out.push_str("\r\n")
 }
 
-fn sized(mut out: std.bytes.Bytes, lead: u8, n: u64) { line(mut out, lead, "$n") }
+fn sized(mut out: std.bytes.Bytes, lead: u8, n: u64) {
+    out.push_byte(lead)
+    out.push_u64(n)
+    out.push_str("\r\n")
+}
 
 fn bulk_string(mut out: std.bytes.Bytes, lead: u8, b: [u8]) {
     sized(mut out, lead, b.len())
@@ -98,7 +138,11 @@ pub fn encode(mut out: std.bytes.Bytes, r: Reply, proto: u8) {
     match r {
         .Status(s) => line(mut out, '+', s),
         .Error(s) => line(mut out, '-', s.replace("\r", " ").replace("\n", " ")),
-        .Int(n) => line(mut out, ':', "$n"),
+        .Int(n) => {
+            out.push_byte(':')
+            out.push_i64(n)
+            out.push_str("\r\n")
+        },
         .Bulk(b) => bulk_string(mut out, '$', b),
         .Nil => out.push_str(if three { "_\r\n" } else { "$$-1\r\n" }),
         .NilArray | .Block(_) => out.push_str(if three { "_\r\n" } else { "*-1\r\n" }),

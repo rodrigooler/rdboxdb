@@ -36,10 +36,12 @@ struct Conn {
     multi: bool
     queued: Vec<Vec<Vec<u8>>>
     closing: bool
+    /// The poller also waits for room to write.
+    blocked: bool
 }
 
 fn Conn.new(fd: i32, id: u64) -> Conn {
-    Conn { fd, id, name: [], dbi: 0, authed: false, watched: [], multi_bad: false, ask: [], shards: Map.new(), soft_since: 0, proto: 2, channels: Map.new(), patterns: Map.new(), inbox: std.bytes.Bytes.with_capacity(4096), outbox: std.bytes.Bytes.with_capacity(4096), sent: 0, waiting: false, parked: [], deadline: 0, multi: false, queued: [], closing: false }
+    Conn { fd, id, name: [], dbi: 0, authed: false, watched: [], multi_bad: false, ask: [], shards: Map.new(), soft_since: 0, proto: 2, channels: Map.new(), patterns: Map.new(), inbox: std.bytes.Bytes.with_capacity(4096), outbox: std.bytes.Bytes.with_capacity(4096), sent: 0, waiting: false, parked: [], deadline: 0, multi: false, queued: [], closing: false, blocked: false }
 }
 
 struct Server {
@@ -49,6 +51,9 @@ struct Server {
     /// Blocked descriptors, oldest first.
     waiting: Vec<i32>
     next_id: u64
+    /// The request being served, and argument buffers the last ones left behind.
+    args: Vec<Vec<u8>>
+    spare: Vec<Vec<u8>>
 }
 
 fn wall_ms() -> u64 needs { std.sys.Clock } {
@@ -247,7 +252,7 @@ fn dispatch(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>, name: str, 
         unwatch(mut c, mut db)
         return ok()
     }
-    let r = run(mut db, mut scripts, a)
+    let r = run(mut db, mut scripts, name, a)
     if name == "SELECT" { c.dbi = db.index } else { db.select(c.dbi) }
     r
 }
@@ -276,8 +281,8 @@ fn exec_multi(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>) -> Reply 
     .Array(out)
 }
 
-/// Runs one request for one client, handling transactions and parking.
-fn request(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>, move args: Vec<Vec<u8>>) {
+/// Runs one request for one client, handling transactions and parking, which take `args` away.
+fn request(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>, mut args: Vec<Vec<u8>>) {
     if args.len() == 0 { return }
     let name = upper(args[0])
     // A RESP2 subscriber can only talk about subscriptions: its replies and messages share the stream.
@@ -338,13 +343,13 @@ fn request(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>, move args: V
             ok()
         }
     } else if c.multi {
-        c.queued.push(move args)
+        c.queued.push(std.mem.take(mut args))
         .Status("QUEUED")
     } else if name == "CLIENT" {
         if client_own(mut c, args) is .Some(own) {
             own.clone()
         } else {
-            c.ask = move args
+            c.ask = std.mem.take(mut args)
             .Many([])
         }
     } else {
@@ -353,7 +358,7 @@ fn request(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>, move args: V
             pin_stream_ids(mut db, mut args)
             c.waiting = true
             c.deadline = if ms == 0 { 0 } else { db.now_ms + ms }
-            c.parked = move args
+            c.parked = std.mem.take(mut args)
             .Many([])
         } else {
             move got
@@ -364,11 +369,12 @@ fn request(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>, move args: V
 }
 
 /// Runs every complete request buffered for `c` until it blocks.
-fn pump(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>) {
+fn pump(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>, mut args: Vec<Vec<u8>>, mut spare: Vec<Vec<u8>>) {
+    let at: u64 = 0
     loop {
         if c.waiting || c.closing || c.ask.len() > 0 { break }
         let got = try {
-            parse_request(c.inbox.view_of())?
+            parse_request(c.inbox.view_of(), at, mut args, mut spare)?
         } catch {
             Protocol { msg } => {
                 encode(mut c.outbox, .Error(msg), c.proto)
@@ -376,13 +382,15 @@ fn pump(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>) {
                 .None
             }
         }
-        if got is .Some(req) {
-            c.inbox.consume(req.used)
-            request(mut c, mut db, mut scripts, req.args.clone())
+        if got is .Some(next) {
+            at = next
+            request(mut c, mut db, mut scripts, mut args)
         } else {
             break
         }
     }
+    // Once for the whole batch: every call moves the rest of the buffer.
+    c.inbox.consume(at)
 }
 
 fn readable_and_writable() -> std.sys.Interest {
@@ -428,7 +436,8 @@ fn flush(mut c: Conn, fd: i32, mut poll: std.sys.Poller) -> bool needs { std.sys
                 c.outbox.consume(c.sent)
                 c.sent = 0
             }
-            watch(mut poll, fd, readable_and_writable())
+            if !c.blocked { watch(mut poll, fd, readable_and_writable()) }
+            c.blocked = true
             return true
         }
         c.sent += step.to_u64()
@@ -436,7 +445,8 @@ fn flush(mut c: Conn, fd: i32, mut poll: std.sys.Poller) -> bool needs { std.sys
     if c.sent > 0 {
         c.outbox.clear()
         c.sent = 0
-        watch(mut poll, fd, std.sys.Interest.of(.Readable))
+        if c.blocked { watch(mut poll, fd, std.sys.Interest.of(.Readable)) }
+        c.blocked = false
     }
     !c.closing
 }
@@ -539,7 +549,7 @@ fn Server.resume(mut s: Server, fd: i32, mut poll: std.sys.Poller) needs { std.s
     loop {
         if s.conns.index_of_opt(fd) is .Some(i) {
             let all = s.conns.values_view_mut()
-            pump(mut all[i], mut s.db, mut s.scripts)
+            pump(mut all[i], mut s.db, mut s.scripts, mut s.args, mut s.spare)
             if all[i].ask.len() == 0 { break }
             let ask = std.mem.take(mut all[i].ask)
             let r = s.client(fd, ask, mut poll)
@@ -595,7 +605,7 @@ fn Server.deliver(mut s: Server, mut poll: std.sys.Poller) needs { std.sys.Net, 
 /// Retries one parked command; true when it got its answer.
 fn retry(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>) -> bool {
     db.select(c.dbi)
-    let r = run(mut db, mut scripts, c.parked)
+    let r = run(mut db, mut scripts, upper(c.parked[0]), c.parked)
     if r is .Block(_) {
         if c.deadline == 0 || c.deadline > db.now_ms { return false }
         encode(mut c.outbox, .NilArray, c.proto)
@@ -657,7 +667,7 @@ pub fn serve(port: u16, move password: Vec<u8>) needs { std.sys.Net, std.sys.Pol
     std.sys.Net.set_nonblocking(listener, true)?
     let poll = std.sys.Poll.open()?
     std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
-    let s = Server { db: Db.new(), scripts: Map.new(), conns: Map.new(), waiting: [], next_id: 0 }
+    let s = Server { db: Db.new(), scripts: Map.new(), conns: Map.new(), waiting: [], next_id: 0, args: [], spare: [] }
     s.db.password = move password
     let events: Vec<std.sys.PollEvent> = []
     loop (turn: u64 = 0) {
@@ -681,7 +691,7 @@ pub fn serve(port: u16, move password: Vec<u8>) needs { std.sys.Net, std.sys.Pol
                 if alive {
                     s.resume(fd, mut poll)
                 } else {
-                    pump(mut all[i], mut s.db, mut s.scripts)
+                    pump(mut all[i], mut s.db, mut s.scripts, mut s.args, mut s.spare)
                     s.drop(fd, mut poll)
                 }
                 s.deliver(mut poll)

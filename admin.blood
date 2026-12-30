@@ -79,7 +79,7 @@ pub fn server_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { C
                 .Int(db.arity.len().to_i64())
             } else if sub == "LIST" && a.len() == 2 {
                 let out: Vec<Vec<u8>> = []
-                for c in db.arity.keys_view() { out.push(bytes(c)) }
+                for c in db.arity.keys_view() { out.push(bytes(std.text.lower(c))) }
                 bulks(out)
             } else if sub == "INFO" || sub == "DOCS" || sub == "GETKEYS" || sub == "GETKEYSANDFLAGS" {
                 fail unsupported("COMMAND $sub")

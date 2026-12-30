@@ -3,6 +3,15 @@ namespace rdbx
 pub fn text(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
 
 pub fn upper(b: [u8]) -> str {
+    // Command names and options fit in a `str` without allocating.
+    if b.len() <= 23 {
+        let s = ""
+        for c in b {
+            if c >= 128 { break }
+            s.push_byte(if c >= 'a' && c <= 'z' { c - 32 } else { c })
+        }
+        if s.len() == b.len() { return s }
+    }
     let out: Vec<u8> = Vec.with_capacity(b.len())
     for c in b {
         let lo: u8 = 'a'
@@ -17,8 +26,8 @@ pub fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
 
 pub fn concat(a: [u8], b: [u8]) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity(a.len() + b.len())
-    for c in a { out.push(c) }
-    for c in b { out.push(c) }
+    out.push_bytes(a)
+    out.push_bytes(b)
     out
 }
 
@@ -27,14 +36,15 @@ pub fn not_int() -> CmdError { CmdError { msg: "ERR value is not an integer or o
 pub fn syntax() -> CmdError { CmdError { msg: "ERR syntax error" } }
 
 pub fn int(b: [u8]) -> i64 fails { CmdError } {
-    try { std.num.parse_i64(text(b))? } catch { _ => fail not_int() }
+    try { std.num.parse_i64_bytes(b)? } catch { _ => fail not_int() }
 }
 
 pub fn float(b: [u8]) -> f64 fails { CmdError } {
+    if b.len() > 0 && b[0] >= '0' && b[0] <= '9' { return try { std.num.parse_f64_bytes(b)? } catch { _ => fail CmdError { msg: "ERR value is not a valid float" } } }
     let s = upper(b)
     if s == "+INF" || s == "INF" { return std.f64.INFINITY }
     if s == "-INF" { return std.f64.NEG_INFINITY }
-    try { std.num.parse_f64(text(b))? } catch { _ => fail CmdError { msg: "ERR value is not a valid float" } }
+    try { std.num.parse_f64_bytes(b)? } catch { _ => fail CmdError { msg: "ERR value is not a valid float" } }
 }
 
 /// A number as Redis and Lua print it: integers without a fraction, `inf` for infinities.

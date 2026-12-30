@@ -4,10 +4,9 @@ pub const INFO_TEXT: str = "# Server\r\nredis_version:7.4.0\r\nredis_mode:standa
 
 /// Why a command cannot run at all: unknown, or the wrong number of arguments.
 pub fn refusal(db: Db, name: str, a: Vec<Vec<u8>>) -> Option<str> {
-    let key = std.text.lower(name)
-    if db.arity.lookup(key) is .Some(want) {
+    if db.arity.lookup(name) is .Some(want) {
         let n = a.len().to_i64()
-        if (want > 0 && n != want) || (want < 0 && n < 0 - want) { return Option<str>.Some("ERR wrong number of arguments for '$key' command") }
+        if (want > 0 && n != want) || (want < 0 && n < 0 - want) { return Option<str>.Some("ERR wrong number of arguments for '${std.text.lower(name)}' command") }
         return .None
     }
     let msg = "ERR unknown command '${text(a[0])}'"
@@ -43,11 +42,16 @@ fn route(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     }
 }
 
-/// One data command; also what `redis.call` runs.
+/// What `redis.call` runs: one data command that nothing has looked at yet.
 pub fn exec(mut db: Db, a: Vec<Vec<u8>>) -> Reply {
     if a.len() == 0 { return .Error("ERR empty command") }
     let name = upper(a[0])
     if refusal(db, name, a) is .Some(msg) { return .Error(msg) }
+    exec_known(mut db, name, a)
+}
+
+/// One data command that `refusal` has let through; `name` is upper case.
+fn exec_known(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply {
     try { route(mut db, name, a)? } catch { CmdError { msg } => .Error(msg) }
 }
 
@@ -126,15 +130,13 @@ fn script(mut scripts: Map<str, Vec<u8>>, a: Vec<Vec<u8>>) -> Reply fails { CmdE
     }
 }
 
-/// A client command: scripting on top of `exec`.
-pub fn run(mut db: Db, mut scripts: Map<str, Vec<u8>>, a: Vec<Vec<u8>>) -> Reply {
-    let name = upper(a[0])
+/// A client command that `refusal` has let through: scripting on top of the data commands.
+pub fn run(mut db: Db, mut scripts: Map<str, Vec<u8>>, name: str, a: Vec<Vec<u8>>) -> Reply {
     let scripting = match name {
         "EVAL" | "EVALSHA" | "EVAL_RO" | "EVALSHA_RO" | "SCRIPT" | "FUNCTION" | "FCALL" | "FCALL_RO" => true,
         _ => false,
     }
-    if !scripting { return exec(mut db, a) }
-    if refusal(db, name, a) is .Some(msg) { return .Error(msg) }
+    if !scripting { return exec_known(mut db, name, a) }
     try {
         match name {
             "SCRIPT" => script(mut scripts, a)?,
