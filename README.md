@@ -41,7 +41,7 @@ Strings, hashes, sets and sorted-set members are packed into one byte arena each
 - A subscriber is disconnected past 32 MB of unread output, or 8 MB for 60 seconds, as in Redis.
 - No keyspace notifications, `CONFIG SET` only takes `requirepass`.
 - Inline (non-RESP) commands are split on spaces; quotes are not parsed.
-- Lua has no coroutines (the interpreter walks the tree and cannot switch stacks), `redis.setresp`, `loadstring`, `struct`, `os` or `math.random`; scripts always see RESP2 shapes, and runtime errors carry no line number.
+- Lua has no coroutines (the interpreter walks the tree and cannot switch stacks), `redis.setresp`, `loadstring`, `struct`, `os` or `math.random`; scripts always see RESP2 shapes, and runtime errors carry no line number. Expressions, calls and metatable chains nest at most 1,500 deep, so one expression with thousands of chained operators fails with `stack overflow` where Redis accepts it.
 - `INFO` reports `redis_version:7.4.0` so client libraries accept the server.
 
 ## Check
