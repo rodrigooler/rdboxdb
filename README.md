@@ -24,6 +24,15 @@ Apple M4, macOS, pipeline 16 for throughput.
 
 ## Use
 
+Download a binary (`linux-x86_64`, `linux-arm64` with glibc 2.38+, or `macos-arm64`):
+
+```sh
+curl -fsSL -o rdboxdb https://github.com/rodrigooler/rdboxdb/releases/latest/download/rdboxdb-linux-x86_64
+chmod +x rdboxdb && ./rdboxdb serve --port 6399
+```
+
+Or build it from source:
+
 ```sh
 blood build rdbx.main --lto thin -o bin/rdboxdb
 bin/rdboxdb serve --port 6399        # default port: 6379
