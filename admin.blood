@@ -47,7 +47,7 @@ fn info(mut db: Db) -> Reply {
     let current = db.index
     for n in 0..DATABASES {
         db.select(n)
-        if db.kinds.len() > 0 { text_.push("db$n:keys=${db.kinds.len()},expires=${db.expires.len()},avg_ttl=0\r\n") }
+        if db.key_count() > 0 { text_.push("db$n:keys=${db.key_count()},expires=${db.expires.len()},avg_ttl=0\r\n") }
     }
     db.select(current)
     .Verbatim(text_)

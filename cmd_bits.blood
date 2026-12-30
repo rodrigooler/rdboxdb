@@ -15,17 +15,13 @@ fn string_slot(mut db: Db, key: Vec<u8>) -> u64 fails { CmdError } {
     db.strs.index_of_opt(key) ?? 0
 }
 
-fn grow(mut s: Vec<u8>, len: u64) {
-    while s.len() < len { s.push(0) }
-}
-
-fn bit_at(s: Vec<u8>, at: u64) -> u8 {
+fn bit_at(s: [u8], at: u64) -> u8 {
     if at / 8 >= s.len() { return 0 }
     (s[at / 8] >> (7 - at % 8).to_u8()) & 1
 }
 
+/// `s` already reaches byte `at / 8`; `s` may be the string arena, with `at` counted from its start.
 fn set_bit(mut s: Vec<u8>, at: u64, v: u8) {
-    grow(mut s, at / 8 + 1)
     let mask: u8 = 1 << (7 - at % 8).to_u8()
     if v == 1 { s[at / 8] = s[at / 8] | mask } else { s[at / 8] = s[at / 8] & (255 - mask) }
 }
@@ -38,7 +34,6 @@ fn offset(b: Vec<u8>) -> u64 fails { CmdError } {
 }
 
 fn overwrite(mut s: Vec<u8>, at: u64, value: Vec<u8>) {
-    grow(mut s, at + value.len())
     for i in 0..value.len() { s[at + i] = value[i] }
 }
 
@@ -137,7 +132,7 @@ fn field_type(b: Vec<u8>) -> Field fails { CmdError } {
 }
 
 @overflow(wrap)
-fn read_field(s: Vec<u8>, at: u64, f: Field) -> i64 {
+fn read_field(s: [u8], at: u64, f: Field) -> i64 {
     let v: u64 = 0
     for i in 0..f.width { v = (v << 1) | bit_at(s, at + i).to_u64() }
     if f.signed && f.width < 64 && (v >> (f.width - 1)) == 1 { v = v | (std.u64.MAX << f.width) }
@@ -193,12 +188,12 @@ fn bitfield(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } 
         } else {
             let arg = int(a[i + 3])?
             let slot = string_slot(mut db, a[1])?
-            let all = db.strs.values_view_mut()
-            grow(mut all[slot], (at + f.width + 7) / 8)
-            let old = read_field(all[slot], at, f)
+            db.strs.grow_value(slot, (at + f.width + 7) / 8)
+            let span = db.strs.value_span(slot)
+            let old = read_field(db.strs.data.view_of()[span.0..span.1], at, f)
             let next = if op == "SET" { bounded(arg, 0, f, mode) } else { bounded(old, arg, f, mode) }
             if next is .Some(v) {
-                write_field(mut all[slot], at, f, v)
+                write_field(mut db.strs.data, span.0 * 8 + at, f, v)
                 out.push(.Int(if op == "SET" { old } else { v }))
             } else {
                 out.push(.Nil)
@@ -305,9 +300,10 @@ pub fn bits_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             let v = try { int(a[3])? } catch { _ => 2 }
             if v != 0 && v != 1 { fail CmdError { msg: "ERR bit is not an integer or out of range" } }
             let slot = string_slot(mut db, a[1])?
-            let all = db.strs.values_view_mut()
-            let old = bit_at(all[slot], at)
-            set_bit(mut all[slot], at, v.to_u8())
+            db.strs.grow_value(slot, at / 8 + 1)
+            let span = db.strs.value_span(slot)
+            let old = bit_at(db.strs.data.view_of()[span.0..span.1], at)
+            set_bit(mut db.strs.data, span.0 * 8 + at, v.to_u8())
             .Int(old.to_i64())
         }
         "GETBIT" => {
@@ -336,9 +332,10 @@ pub fn bits_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             if a[3].len() == 0 { return .Int(cur.len().to_i64()) }
             if at.to_u64() + a[3].len() > MAX_STRING { fail CmdError { msg: "ERR string exceeds maximum allowed size (proto-max-bulk-len)" } }
             let slot = string_slot(mut db, a[1])?
-            let all = db.strs.values_view_mut()
-            overwrite(mut all[slot], at.to_u64(), a[3])
-            .Int(all[slot].len().to_i64())
+            db.strs.grow_value(slot, at.to_u64() + a[3].len())
+            let span = db.strs.value_span(slot)
+            overwrite(mut db.strs.data, span.0 + at.to_u64(), a[3])
+            .Int(db.strs.value_len(slot).to_i64())
         }
         "MSETNX" => {
             if a.len() % 2 != 1 { fail wrong_args("msetnx") }

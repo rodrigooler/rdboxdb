@@ -19,15 +19,10 @@ fn count_arg(a: Vec<Vec<u8>>, at: u64) -> i64 fails { CmdError } {
 
 // ---- hashes ----
 
-fn hash_put(mut h: Map<Vec<u8>, Vec<u8>>, field: Vec<u8>, value: Vec<u8>) -> u64 {
-    if h.index_of_opt(field) is .Some(i) {
-        let values = h.values_view_mut()
-        values[i] = value.clone()
-        0
-    } else {
-        h.insert(field.clone(), value.clone())
-        1
-    }
+fn hash_put(mut h: Dict, field: Vec<u8>, value: Vec<u8>) -> u64 {
+    let before = h.len()
+    let _ = h.put(field, value)
+    h.len() - before
 }
 
 fn hash_field(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> Option<Vec<u8>> fails { CmdError } {
@@ -44,11 +39,9 @@ fn hash_store(mut db: Db, key: Vec<u8>, field: Vec<u8>, value: Vec<u8>) -> i64 f
 fn hash_fields(mut db: Db, key: Vec<u8>, keys: bool, values: bool) -> Vec<Reply> fails { CmdError } {
     let out: Vec<Reply> = []
     if db.expect(key, T_HASH)? && db.hashes.get_view(key) is .Some(h) {
-        let names = h.keys_view()
-        let vals = h.values_view()
-        for i in 0..names.len() {
-            if keys { out.push(.Bulk(names[i].clone())) }
-            if values { out.push(.Bulk(vals[i].clone())) }
+        for i in 0..h.len() {
+            if keys { out.push(.Bulk(h.key(i))) }
+            if values { out.push(.Bulk(h.value(i))) }
         }
     }
     out
@@ -160,9 +153,7 @@ fn list_range(mut db: Db, key: Vec<u8>, start: i64, stop: i64) -> Vec<Vec<u8>> f
     let out: Vec<Vec<u8>> = []
     if db.expect(key, T_LIST)? && db.lists.get_view(key) is .Some(l) {
         let bounds = slice_bounds(start, stop, l.len())
-        for i in bounds.0..bounds.1 {
-            if l.get(i) is .Some(v) { out.push(v.to_owned()) }
-        }
+        return l.range(bounds.0, bounds.1)
     }
     out
 }
@@ -170,7 +161,7 @@ fn list_range(mut db: Db, key: Vec<u8>, start: i64, stop: i64) -> Vec<Vec<u8>> f
 fn list_push(mut db: Db, key: Vec<u8>, value: Vec<u8>, left: bool) -> u64 fails { CmdError } {
     let i = db.open(key, T_LIST)?
     let all = db.lists.values_view_mut()
-    if left { all[i].push_front(value.clone()) } else { all[i].push_back(value.clone()) }
+    if left { all[i].push_front(value) } else { all[i].push_back(value) }
     all[i].len()
 }
 
@@ -205,8 +196,8 @@ fn timeout_ms(b: [u8]) -> u64 fails { CmdError } {
 /// Replaces the whole list with `items`.
 fn list_fill(mut db: Db, key: Vec<u8>, items: Vec<Vec<u8>>) fails { CmdError } {
     let i = db.open(key, T_LIST)?
-    let next: std.VecDeque<Vec<u8>> = std.VecDeque.new()
-    for v in items { next.push_back(v.clone()) }
+    let next = Rope.new()
+    for v in items { next.push_back(v) }
     let all = db.lists.values_view_mut()
     all[i] = move next
     db.drop_if_empty(key)
@@ -338,16 +329,12 @@ pub fn list_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
 fn set_members(mut db: Db, key: Vec<u8>) -> Vec<Vec<u8>> fails { CmdError } {
     let out: Vec<Vec<u8>> = []
     if db.expect(key, T_SET)? && db.sets.get_view(key) is .Some(s) {
-        for m in s.keys_view() { out.push(m.clone()) }
+        for i in 0..s.len() { out.push(s.key(i)) }
     }
     out
 }
 
-fn set_put(mut s: Map<Vec<u8>, bool>, member: Vec<u8>) -> bool {
-    if s.contains(member) { return false }
-    s.insert(member.clone(), true)
-    true
-}
+fn set_put(mut s: Dict, member: Vec<u8>) -> bool { s.add(member) }
 
 fn set_has(mut db: Db, key: Vec<u8>, member: Vec<u8>) -> i64 fails { CmdError } {
     if db.expect(key, T_SET)? && db.sets.get_view(key) is .Some(s) && s.contains(member) { 1 } else { 0 }
@@ -403,9 +390,8 @@ pub fn set_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdE
             let want: i64 = if many { count_arg(a, 2)? } else { 1 }
             let taken: Vec<Vec<u8>> = []
             if db.expect(key, T_SET)? && db.sets.get_view(key) is .Some(members) {
-                let names = members.keys_view()
-                let n = std.num.min(names.len(), want.to_u64())
-                for k in 0..n { taken.push(names[k].clone()) }
+                let n = std.num.min(members.len(), want.to_u64())
+                for k in 0..n { taken.push(members.key(k)) }
             }
             let _ = set_drop(mut db, key, taken)?
             if many { .Set(bulk_list(taken)) } else if taken.len() == 0 { .Nil } else { .Bulk(taken[0].clone()) }

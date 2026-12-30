@@ -25,10 +25,12 @@ TEST_REDIS_URL=redis://127.0.0.1:6399 bun run test
 
 Anything else returns an error naming it. It never answers with a fake success.
 
-Lists are deques, sorted sets are a ranked treap and streams are searched by ID, so push, pop, rank and range lookups do not slow down as keys grow. `LSET` and `LREM` rebuild the list; `HDEL` on a hash over 128 fields does not keep field order.
+Strings, hashes, sets and sorted-set members are packed into one byte arena each, and lists into 4 KB chunks. Lists are deques, sorted sets are a ranked treap and streams are searched by ID, so push, pop, rank and range lookups do not slow down as keys grow. `LSET` and `LREM` rebuild the list; `HDEL` on a hash over 128 fields does not keep field order.
 
 ## Known limits
 
+- Built for small memory: with 100k items, memory is close to Redis's except sorted sets (about 4 times more). On macOS the process does not shrink after `FLUSHALL`; the freed memory is reused.
+- One collection, and the string keys of one database, hold at most 4 GB.
 - No persistence, replication, cluster or ACL users; no modules, vector sets or Redis 8 arrays.
 - `DUMP` uses its own format: payloads move between rdboxdb instances, not to or from Redis.
 - `WATCH` also fails the transaction after some writes that changed nothing (`SREM` or `ZREM` of an absent member).
@@ -45,6 +47,7 @@ Lists are deques, sorted sets are a ranked treap and streams are searched by ID,
 ## Check
 
 ```sh
+blood test
 check/check.sh
 ```
 

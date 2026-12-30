@@ -1,0 +1,41 @@
+namespace rdbx
+
+fn k(i: u64) -> Vec<u8> { bytes("key$i") }
+
+test "Dict keeps its index through shrinking and regrowth" {
+    let d = Dict.new()
+    for i in 0..100 { d.insert(k(i), k(i)) }
+    for i in 0..96 { let _ = d.remove(k(i)) }
+    for i in 200..203 { d.insert(k(i), k(i)) }
+    assert(d.len() == 7)
+    for i in 96..100 { assert(d.contains(k(i))) }
+    for i in 200..203 { assert(d.contains(k(i))) }
+    assert(!d.contains(k(5)))
+}
+
+test "Dict rewrites and compacts values of changing length" {
+    let d = Dict.new()
+    for i in 0..20 { d.insert(k(i), k(i)) }
+    for round in 1..40 {
+        let value: Vec<u8> = Vec.filled(round * 10, 7)
+        for i in 0..20 { d.insert(k(i), value) }
+    }
+    assert(d.len() == 20)
+    for i in 0..20 { assert(d.value_len(d.index_of_opt(k(i)) ?? 99) == 390) }
+}
+
+test "Rope works from both ends across chunks and past one chunk per item" {
+    let l = Rope.new()
+    for i in 0..3000 {
+        l.push_front(k(i))
+        l.push_back(k(i))
+    }
+    let big: Vec<u8> = Vec.filled(70000, 1)
+    l.push_back(big)
+    assert(l.len() == 6001)
+    assert(l.range(0, 2) == [k(2999), k(2998)])
+    assert((l.pop_back() ?? []).len() == 70000)
+    for i in 0..3000 { assert((l.pop_front() ?? []) == k(2999 - i)) }
+    for i in 0..3000 { assert((l.pop_back() ?? []) == k(2999 - i)) }
+    assert(l.len() == 0)
+}

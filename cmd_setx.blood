@@ -40,7 +40,7 @@ fn store_set(mut db: Db, key: Vec<u8>, items: Vec<Vec<u8>>) -> Reply {
         let _ = db.remove_key(key)
     } else {
         let item = Item.new(T_SET)
-        for m in items { let _ = item.set.put(m.clone(), true) }
+        for m in items { let _ = item.set.add(m) }
         db.place(key, move item)
     }
     .Int(items.len().to_i64())

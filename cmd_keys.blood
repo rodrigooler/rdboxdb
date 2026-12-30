@@ -12,7 +12,7 @@ fn type_name(k: u8) -> str {
 }
 
 pub fn live_keys(mut db: Db, pattern: [u8]) -> Vec<Vec<u8>> {
-    let all: Vec<Vec<u8>> = db.kinds.keys()
+    let all = db.all_keys()
     let out: Vec<Vec<u8>> = []
     for k in all {
         if db.kind(k) != T_NONE && glob(pattern, k) { out.push(k.clone()) }
@@ -112,7 +112,7 @@ pub fn keys_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
         "DBSIZE" => {
             let dead: u64 = 0
             for at in db.expires.values_view() { if at <= db.now_ms { dead += 1 } }
-            .Int((db.kinds.len() - dead).to_i64())
+            .Int((db.key_count() - dead).to_i64())
         }
         "FLUSHALL" | "FLUSHDB" => {
             if a.len() > 2 || (a.len() == 2 && upper(a[1]) != "ASYNC" && upper(a[1]) != "SYNC") { fail syntax() }
@@ -146,7 +146,7 @@ fn rename(mut db: Db, from: Vec<u8>, to: Vec<u8>) fails { CmdError } {
 
 fn flush_space(mut db: Db) {
     if db.watchers.len() > 0 {
-        for k in db.kinds.keys() { db.touch(k) }
+        for k in db.all_keys() { db.touch(k) }
     }
     let empty = Space.new()
     db.swap_space(mut empty)

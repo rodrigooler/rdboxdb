@@ -65,7 +65,7 @@ fn swap_databases(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         db.select(first)
         db.swap_space(mut held)
         if db.watchers.len() > 0 {
-            for k in db.kinds.keys() { db.touch(k) }
+            for k in db.all_keys() { db.touch(k) }
         }
         db.select(here)
         db.dirty = true
@@ -88,14 +88,13 @@ fn short(items: [Vec<u8>]) -> bool {
 fn encoding(mut db: Db, key: Vec<u8>) -> str {
     let k = db.kind(key)
     if k == T_STRING {
-        if db.strs.get_view(key) is .Some(v) {
-            let s = v.to_owned()
+        if db.strs.get_cloned(key) is .Some(s) {
             return if is_integer(s) { "int" } else if s.len() <= 44 { "embstr" } else { "raw" }
         }
     }
     if k == T_LIST && db.lists.get_view(key) is .Some(l) {
         let size: u64 = 0
-        for i in 0..l.len() { if l.get(i) is .Some(v) { size += v.len() + 2 } }
+        for v in l.all() { size += v.len() + 2 }
         return if size <= 8100 { "listpack" } else { "quicklist" }
     }
     if k == T_HASH && db.hashes.get_view(key) is .Some(h) {
@@ -180,7 +179,7 @@ fn sort(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     if kind != T_NONE && kind != T_LIST && kind != T_SET && kind != T_ZSET { fail CmdError { msg: "WRONGTYPE Operation against a key holding the wrong kind of value" } }
     let items: Vec<Vec<u8>> = []
     if kind == T_LIST && db.lists.get_view(a[1]) is .Some(l) {
-        for i in 0..l.len() { if l.get(i) is .Some(v) { items.push(v.to_owned()) } }
+        for v in l.all() { items.push(v.clone()) }
     }
     if kind == T_SET && db.sets.get_view(a[1]) is .Some(s) {
         for m in s.keys_view() { items.push(m.clone()) }
@@ -219,20 +218,21 @@ fn sort(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let from = std.num.min(std.num.max(offset, 0), n)
     let to = if count < 0 { n } else { std.num.min(from + count, n) }
     let out: Vec<Reply> = []
-    let stored: std.VecDeque<Vec<u8>> = std.VecDeque.new()
+    let stored = Rope.new()
     for k in from..to {
         let at = if desc { n - 1 - k } else { k }
         let e = ranked[at.to_u64()].element.clone()
         if gets.len() == 0 {
-            stored.push_back(e.clone())
+            stored.push_back(e)
             out.push(.Bulk(e))
         } else {
             for g in gets {
                 if pattern_value(mut db, g, e) is .Some(v) {
-                    stored.push_back(v.clone())
+                    stored.push_back(v)
                     out.push(.Bulk(v.clone()))
                 } else {
-                    stored.push_back([])
+                    let none: Vec<u8> = []
+                    stored.push_back(none)
                     out.push(.Nil)
                 }
             }

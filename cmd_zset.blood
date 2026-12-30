@@ -17,7 +17,7 @@ fn z_by_rank(mut db: Db, key: Vec<u8>, start: i64, stop: i64, rev: bool) -> (u64
 }
 
 fn z_score(mut db: Db, key: Vec<u8>, member: Vec<u8>) -> Option<f64> fails { CmdError } {
-    if db.expect(key, T_ZSET)? && db.zsets.get_view(key) is .Some(z) { z.scores.lookup(member) } else { .None }
+    if db.expect(key, T_ZSET)? && db.zsets.get_view(key) is .Some(z) { z.score(member) } else { .None }
 }
 
 fn z_write(mut db: Db, key: Vec<u8>, member: Vec<u8>, score: f64) fails { CmdError } {
