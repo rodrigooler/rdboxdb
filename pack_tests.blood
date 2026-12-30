@@ -79,3 +79,31 @@ test "ZSet gives back every score it was given, whatever size it packs it to" {
     }
     for i in 0..z.len() { assert(z.range(i, i + 1)[0].score == std.f64.NEG_INFINITY) }
 }
+
+test "Dict agrees with a Map through every change, small and indexed" {
+    for limit in [6u64, 14, 60] {
+        let d = Dict.new()
+        let m: Map<Vec<u8>, Vec<u8>> = Map.new()
+        let seed: u64 = 7
+        for _ in 0..4000 {
+            seed = (seed * 48271) % 2147483647
+            let key = k(seed / 16 % limit)
+            let v: Vec<u8> = Vec.filled(seed / 4096 % 300, 5)
+            if seed % 8 < 3 {
+                assert(d.remove(key) == m.remove(key))
+            } else if seed % 8 == 3 {
+                assert(d.shift_remove(key) == m.shift_remove(key))
+            } else if seed % 8 == 4 && d.index_of_opt(key) is .Some(i) {
+                let had = m.get_cloned(key) ?? []
+                while had.len() < v.len() { had.push(0) }
+                d.grow_value(i, v.len())
+                m.insert(key, had)
+            } else {
+                d.insert(key, v)
+                m.insert(key, v)
+            }
+            assert(d.keys_view() == m.keys())
+        }
+        assert(d.values_view() == m.values())
+    }
+}
