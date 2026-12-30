@@ -1,0 +1,87 @@
+namespace rdbx
+
+/// Runs one command and returns its RESP2 reply.
+priv fn redis(mut db: Db, args: [str]) -> str {
+    let scripts: Map<str, Vec<u8>> = Map.new()
+    let out = std.bytes.Bytes.new()
+    encode(mut out, run(mut db, mut scripts, args[0], [bytes(a) for a in args]), 2)
+    text(out.view_of())
+}
+
+priv fn stored(mut db: Db, key: str) -> Item {
+    db.copy_of(bytes(key)) ?? Item { value: .Str([]), expires: .None }
+}
+
+priv fn lua_says(source: str) -> str {
+    let db = Db.new()
+    redis(mut db, ["EVAL", source.clone(), "0"])
+}
+
+test "stream IDs parse, order and refuse" {
+    assert(id_text(parse_id(b"5", 7) catch { CmdError { .. } => FIRST_ID }) == bytes("5-7"))
+    assert(id_text(parse_id(b"18446744073709551615-3", 0) catch { CmdError { .. } => FIRST_ID }) == bytes("18446744073709551615-3"))
+    for bad in ["", "-", "5-", "-5", "x", "1-2-3", "18446744073709551616"] {
+        let refused = try { parse_id(bytes(bad), 0)?.ms == 0 && false } catch { CmdError { .. } => true }
+        assert(refused)
+    }
+    assert(Id { ms: 1, seq: 9 } < Id { ms: 2, seq: 0 })
+}
+
+test "every type survives DUMP and RESTORE, and a cut payload never loads" {
+    let db = Db.new()
+    let _ = redis(mut db, ["SET", "string", "a\r\nb"])
+    let _ = redis(mut db, ["RPUSH", "list", "a", "b", ""])
+    let _ = redis(mut db, ["HSET", "hash", "f", "1", "g", "2"])
+    let _ = redis(mut db, ["SADD", "set", "a", "b"])
+    let _ = redis(mut db, ["ZADD", "zset", "1.5", "a", "-inf", "b"])
+    let _ = redis(mut db, ["XADD", "stream", "5-1", "f", "v"])
+    let _ = redis(mut db, ["XGROUP", "CREATE", "stream", "g", "0"])
+    let _ = redis(mut db, ["XREADGROUP", "GROUP", "g", "c", "STREAMS", "stream", ">"])
+    for key in ["string", "list", "hash", "set", "zset", "stream"] {
+        let item = stored(mut db, key)
+        let payload = dump(item)
+        for n in 0..payload.len() {
+            let refused = try { let _ = load(payload.view_of()[0..n])?; false } catch { CmdError { .. } => true }
+            assert(refused)
+        }
+        let _ = db.remove_key(bytes(key))
+        let reply = restore(mut db, [bytes("RESTORE"), bytes(key), bytes("0"), payload.clone()]) catch { CmdError { msg } => .Error(msg) }
+        assert(reply is .Status(_))
+        let again = stored(mut db, key)
+        assert(dump(again) == payload)
+    }
+    assert(redis(mut db, ["LRANGE", "list", "0", "-1"]) == "*3\r\n$$1\r\na\r\n$$1\r\nb\r\n$$0\r\n\r\n")
+}
+
+test "RESTORE refuses a NaN score" {
+    let db = Db.new()
+    let _ = redis(mut db, ["ZADD", "z", "1", "a"])
+    let item = stored(mut db, "z")
+    let payload = dump(item)
+    payload.put_u64_le(payload.len() - 8, std.f64.to_bits(std.f64.NAN))
+    let refused = try { let _ = load(payload)?; false } catch { CmdError { .. } => true }
+    assert(refused)
+}
+
+test "numbers at the edge of the range get an answer" {
+    let db = Db.new()
+    let _ = redis(mut db, ["RPUSH", "l", "a"])
+    assert(redis(mut db, ["LRANGE", "l", "-9223372036854775808", "9223372036854775807"]) == "*1\r\n$$1\r\na\r\n")
+    assert(redis(mut db, ["EXPIRE", "l", "9223372036854775807"]) == "-ERR invalid expire time in 'expire' command\r\n")
+    let _ = redis(mut db, ["SET", "n", "9223372036854775807"])
+    assert(redis(mut db, ["INCR", "n"]) == "-ERR increment or decrement would overflow\r\n")
+}
+
+test "Lua computes, catches errors and writes" {
+    assert(lua_says("local t = {} for i = 1, 3 do t[i] = i * i end return t") == "*3\r\n:1\r\n:4\r\n:9\r\n")
+    assert(lua_says("return {pcall(error, {err = 'x'})}").starts_with("*"))
+    assert(lua_says("redis.call('SET', 'k', 'v') return redis.call('GET', 'k')") == "$$1\r\nv\r\n")
+    assert(lua_says("return string.format('%5.1f|%d|%s', 3.14159, 42, 'x')") == "$$10\r\n  3.1|42|x\r\n")
+    assert(lua_says("return ('key=value'):match('(%w+)=(%w+)')") == "$$3\r\nkey\r\n")
+}
+
+test "Lua stops what would never end" {
+    assert(lua_says("while true do end").contains("step limit"))
+    assert(lua_says("local function f() return 1 + f() end return f()").contains("stack overflow"))
+    assert(lua_says("return ('x'):rep(1e10)").starts_with("-"))
+}

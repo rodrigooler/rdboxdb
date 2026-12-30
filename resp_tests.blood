@@ -1,0 +1,27 @@
+namespace rdbx
+
+/// What one request in `b` parses to: its arguments joined by `|`, or why there is none.
+priv fn parsed(b: [u8]) -> str {
+    let args: Vec<Vec<u8>> = [bytes("left over"), bytes("from before"), bytes("x"), bytes("y")]
+    let spare: Vec<Vec<u8>> = []
+    try {
+        let .Some(next) = parse_request(b, 0, mut args, mut spare)? else { return "incomplete" }
+        "${std.text.join([text(a) for a in args], "|")} $next"
+    } catch { Protocol { msg } => msg }
+}
+
+test "a request parses from every form and never from a part of it" {
+    let whole: [u8] = b"*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$4\r\na\r\nb\r\n"
+    assert(parsed(whole) == "SET|k|a\r\nb 30")
+    for n in 0..whole.len() { assert(parsed(whole[0..n]) == "incomplete") }
+    assert(parsed(b"  SET  k v \r\nGET k\r\n") == "SET|k|v 13")
+    assert(parsed(b"*1\r\n$0\r\n\r\n") == " 10")
+}
+
+test "a broken request is refused instead of trusted" {
+    let bad = "ERR Protocol error: invalid length"
+    assert(parsed(b"*1\r\n$-1\r\n") == bad)
+    assert(parsed(b"*99999999999999999999999\r\n") == bad)
+    assert(parsed(b"*1\r\n$67108865\r\n") == bad)
+    assert(parsed(b"*1\r\n+OK\r\n") == "ERR Protocol error: expected '$$'")
+}

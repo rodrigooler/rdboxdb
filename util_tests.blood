@@ -1,0 +1,21 @@
+namespace rdbx
+
+test "glob matches as Redis does" {
+    let yes = [("*", ""), ("a*c", "abbc"), ("a*b*c", "aXbYbZc"), ("h?llo", "hello"), ("h[ae]llo", "hallo"), ("h[^e]llo", "hallo"), ("[a-c]", "b"), ("a\\*", "a*"), ("[a", "a")]
+    for c in yes { assert(glob(bytes(c.0), bytes(c.1))) }
+    let no = [("", "a"), ("a*c", "abb"), ("h?llo", "hllo"), ("h[^e]llo", "hello"), ("[a-c]", "d"), ("a\\*", "ab"), ("[", "a")]
+    for c in no { assert(!glob(bytes(c.0), bytes(c.1))) }
+}
+
+test "glob with many stars does not blow up" {
+    let s: Vec<u8> = Vec.filled(5000, 'a')
+    assert(!glob(bytes("a*a*a*a*a*a*a*a*a*a*a*a*b"), s))
+}
+
+test "numbers print as Redis and Lua print them" {
+    let cases: Vec<(f64, str, str)> = [(3.0, "3", "3"), (-0.5, "-0.5", "-0.5"), (0.1 + 0.2, "0.30000000000000004", "0.3"), (std.f64.NEG_INFINITY, "-inf", "-inf")]
+    for c in cases {
+        assert(number(c.0) == c.1)
+        assert(number14(c.0) == c.2)
+    }
+}
