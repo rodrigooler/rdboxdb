@@ -2,7 +2,7 @@ namespace rdbx
 
 /// Starts the program over with `MallocSpaceEfficient=1`, which macOS's malloc only reads at startup: without it,
 /// freed blocks of 8 KB and more never go back to the system. The process keeps its ID, and serves as it is if this fails.
-fn use_lean_malloc() needs { std.os.Libc, std.sys.Env, std.sys.ProcSys, std.sys.Stdio } {
+priv fn use_lean_malloc() needs { std.os.Libc, std.sys.Env, std.sys.ProcSys, std.sys.Stdio } {
     let name = "MallocSpaceEfficient"
     if std.os.DLL_SUFFIX != ".dylib" || std.sys.Env.var(name).is_some() { return }
     try {

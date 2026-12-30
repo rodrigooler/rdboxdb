@@ -1,14 +1,14 @@
 namespace rdbx
 
-fn id_text(id: Id) -> Vec<u8> { bytes("${id.ms}-${id.seq}") }
+priv fn id_text(id: Id) -> Vec<u8> { bytes("${id.ms}-${id.seq}") }
 
-const FIRST_ID: Id = Id { ms: 0, seq: 0 }
-const LAST_ID: Id = Id { ms: std.u64.MAX, seq: std.u64.MAX }
+priv const FIRST_ID: Id = Id { ms: 0, seq: 0 }
+priv const LAST_ID: Id = Id { ms: std.u64.MAX, seq: std.u64.MAX }
 
-fn bad_id() -> CmdError { CmdError { msg: "ERR Invalid stream ID specified as stream command argument" } }
+priv fn bad_id() -> CmdError { CmdError { msg: "ERR Invalid stream ID specified as stream command argument" } }
 
 /// `ms`, `ms-seq`; `seq` fills a missing sequence.
-fn parse_id(b: [u8], seq: u64) -> Id fails { CmdError } {
+priv fn parse_id(b: [u8], seq: u64) -> Id fails { CmdError } {
     let at = std.bytes.find_byte_opt(b, '-') ?? b.len()
     try {
         let ms = std.num.parse_u64(text(b[0..at]))?
@@ -16,16 +16,16 @@ fn parse_id(b: [u8], seq: u64) -> Id fails { CmdError } {
     } catch { std.Malformed { .. } | std.Overflow { .. } => fail bad_id() }
 }
 
-fn entry_reply(e: StreamEntry) -> Reply {
+priv fn entry_reply(e: StreamEntry) -> Reply {
     .Array([.Bulk(id_text(e.id)), bulks(e.fields.clone())])
 }
 
-fn stream_len(mut db: Db, key: Vec<u8>) -> u64 fails { CmdError } {
+priv fn stream_len(mut db: Db, key: Vec<u8>) -> u64 fails { CmdError } {
     if db.expect(key, .Stream)? && db.streams.get_view(key) is .Some(s) { s.entries.len() } else { 0 }
 }
 
 /// How many entries come before `id` (or up to and including it when `through`).
-fn before(s: Stream, id: Id, through: bool) -> u64 {
+priv fn before(s: Stream, id: Id, through: bool) -> u64 {
     loop (lo: u64 = 0, hi: u64 = s.entries.len()) {
         if lo >= hi { break lo }
         let mid = (lo + hi) / 2
@@ -35,7 +35,7 @@ fn before(s: Stream, id: Id, through: bool) -> u64 {
     }
 }
 
-fn stream_last(mut db: Db, key: Vec<u8>) -> Id fails { CmdError } {
+priv fn stream_last(mut db: Db, key: Vec<u8>) -> Id fails { CmdError } {
     if db.expect(key, .Stream)? && db.streams.get_view(key) is .Some(s) {
         s.last
     } else {
@@ -44,21 +44,21 @@ fn stream_last(mut db: Db, key: Vec<u8>) -> Id fails { CmdError } {
 }
 
 // shortcut: `~` trims exactly, real Redis keeps up to a node more.
-fn trim_to(mut s: Stream, max: u64) -> u64 {
+priv fn trim_to(mut s: Stream, max: u64) -> u64 {
     if s.entries.len() <= max { return 0 }
     let drop = s.entries.len() - max
     for _ in 0..drop { let _ = s.entries.pop_front() }
     drop
 }
 
-fn append(mut s: Stream, id: Id, move fields: Vec<Vec<u8>>) {
+priv fn append(mut s: Stream, id: Id, move fields: Vec<Vec<u8>>) {
     s.entries.push_back(StreamEntry { id, fields: move fields })
     s.last = id
     s.added += 1
 }
 
 /// Takes the entry `id` out of the stream; false when there is none.
-fn remove_id(mut s: Stream, id: Id) -> bool {
+priv fn remove_id(mut s: Stream, id: Id) -> bool {
     let at = before(s, id, false)
     let found = s.entries.get(at) is .Some(e) && e.id == id
     if !found { return false }
@@ -72,12 +72,12 @@ fn remove_id(mut s: Stream, id: Id) -> bool {
 }
 
 /// The smallest ID above `id`.
-fn next_after(id: Id) -> Option<Id> {
+priv fn next_after(id: Id) -> Option<Id> {
     if id.seq < std.u64.MAX { return .Some(Id { ms: id.ms, seq: id.seq + 1 }) }
     if id.ms < std.u64.MAX { .Some(Id { ms: id.ms + 1, seq: 0 }) } else { .None }
 }
 
-fn next_id(last: Id, spec: [u8], now: u64) -> Id fails { CmdError } {
+priv fn next_id(last: Id, spec: [u8], now: u64) -> Id fails { CmdError } {
     let full = CmdError { msg: "ERR The stream has exhausted the last possible ID, unable to add more items" }
     let small = CmdError { msg: "ERR The ID specified in XADD is equal or smaller than the target stream top item" }
     if spec.len() == 1 && spec[0] == '*' {
@@ -97,7 +97,7 @@ fn next_id(last: Id, spec: [u8], now: u64) -> Id fails { CmdError } {
 }
 
 /// Reads `MAXLEN [~|=] n [LIMIT c]` at `at`; returns the length and the next argument.
-fn max_len(a: Vec<Vec<u8>>, at: u64) -> (u64, u64) fails { CmdError } {
+priv fn max_len(a: Vec<Vec<u8>>, at: u64) -> (u64, u64) fails { CmdError } {
     let i = at + 1
     if i < a.len() && a[i].len() == 1 && (a[i][0] == '~' || a[i][0] == '=') { i += 1 }
     if i >= a.len() { fail syntax() }
@@ -109,7 +109,7 @@ fn max_len(a: Vec<Vec<u8>>, at: u64) -> (u64, u64) fails { CmdError } {
 }
 
 /// The first ID a range starting at `b` includes: `-`, `+`, `id` or `(id`.
-pub fn range_start(b: [u8]) -> Id fails { CmdError } {
+priv fn range_start(b: [u8]) -> Id fails { CmdError } {
     if b.len() == 1 && b[0] == '-' { return FIRST_ID }
     if b.len() == 1 && b[0] == '+' { return LAST_ID }
     if b.len() < 2 || b[0] != '(' { return parse_id(b, 0)? }
@@ -117,7 +117,7 @@ pub fn range_start(b: [u8]) -> Id fails { CmdError } {
 }
 
 /// The last ID a range ending at `b` includes.
-pub fn range_end(b: [u8]) -> Id fails { CmdError } {
+priv fn range_end(b: [u8]) -> Id fails { CmdError } {
     if b.len() == 1 && b[0] == '-' { return FIRST_ID }
     if b.len() == 1 && b[0] == '+' { return LAST_ID }
     if b.len() < 2 || b[0] != '(' { return parse_id(b, std.u64.MAX)? }
@@ -128,7 +128,7 @@ pub fn range_end(b: [u8]) -> Id fails { CmdError } {
 }
 
 /// `MINID [~|=] id [LIMIT c]`, like `max_len`.
-fn min_id(a: Vec<Vec<u8>>, at: u64) -> (Id, u64) fails { CmdError } {
+priv fn min_id(a: Vec<Vec<u8>>, at: u64) -> (Id, u64) fails { CmdError } {
     let i = at + 1
     if i < a.len() && a[i].len() == 1 && (a[i][0] == '~' || a[i][0] == '=') { i += 1 }
     if i >= a.len() { fail syntax() }
@@ -138,7 +138,7 @@ fn min_id(a: Vec<Vec<u8>>, at: u64) -> (Id, u64) fails { CmdError } {
     (id, i)
 }
 
-fn x_add(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn x_add(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     need(a, 5)?
     let key = a[1]
     let max: Option<u64> = .None
@@ -173,7 +173,7 @@ fn x_add(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     .Bulk(id_text(id))
 }
 
-fn x_range(mut db: Db, a: Vec<Vec<u8>>, rev: bool) -> Reply fails { CmdError } {
+priv fn x_range(mut db: Db, a: Vec<Vec<u8>>, rev: bool) -> Reply fails { CmdError } {
     let lo = range_start(a[if rev { 3 } else { 2 }])?
     let hi = range_end(a[if rev { 2 } else { 3 }])?
     let top = std.u64.MAX
@@ -190,13 +190,13 @@ fn x_range(mut db: Db, a: Vec<Vec<u8>>, rev: bool) -> Reply fails { CmdError } {
 }
 
 /// `BLOCK n`, whose end must still fit in an `i64` of milliseconds.
-fn block_ms(n: i64, now: u64) -> u64 fails { CmdError } {
+priv fn block_ms(n: i64, now: u64) -> u64 fails { CmdError } {
     if n < 0 { fail CmdError { msg: "ERR timeout is negative" } }
     if n > std.i64.MAX - now.to_i64() { fail CmdError { msg: "ERR timeout is out of range" } }
     n.to_u64()
 }
 
-fn x_read(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn x_read(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let count = std.u64.MAX
     let block: Option<u64> = .None
     let first = loop (i: u64 = 1) {
@@ -237,7 +237,7 @@ fn x_read(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
 }
 
 /// A parked `XREAD ... $` must remember the stream's end at the moment it blocked.
-pub fn pin_stream_ids(mut db: Db, mut a: Vec<Vec<u8>>) {
+priv fn pin_stream_ids(mut db: Db, mut a: Vec<Vec<u8>>) {
     if upper(a[0]) != "XREAD" { return }
     for i in 1..a.len() {
         if upper(a[i]) == "STREAMS" {
@@ -254,7 +254,7 @@ pub fn pin_stream_ids(mut db: Db, mut a: Vec<Vec<u8>>) {
     }
 }
 
-pub fn stream_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn stream_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     need(a, 2)?
     let key = a[1]
     match name {

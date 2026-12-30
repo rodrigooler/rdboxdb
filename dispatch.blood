@@ -1,9 +1,9 @@
 namespace rdbx
 
-pub const INFO_TEXT: str = "# Server\r\nredis_version:7.4.0\r\nredis_mode:standalone\r\nserver_name:rdboxdb\r\n# Persistence\r\nloading:0\r\n# Memory\r\nused_memory:0\r\nused_memory_human:0B\r\nmaxmemory:0\r\nmaxmemory_policy:noeviction\r\n# Replication\r\nrole:master\r\n"
+priv const INFO_TEXT: str = "# Server\r\nredis_version:7.4.0\r\nredis_mode:standalone\r\nserver_name:rdboxdb\r\n# Persistence\r\nloading:0\r\n# Memory\r\nused_memory:0\r\nused_memory_human:0B\r\nmaxmemory:0\r\nmaxmemory_policy:noeviction\r\n# Replication\r\nrole:master\r\n"
 
 /// Why a command cannot run at all: unknown, or the wrong number of arguments.
-pub fn refusal(db: Db, name: str, a: Vec<Vec<u8>>) -> Option<str> {
+priv fn refusal(db: Db, name: str, a: Vec<Vec<u8>>) -> Option<str> {
     if db.arity.lookup(name) is .Some(want) {
         let n = a.len().to_i64()
         if (want > 0 && n != want) || (want < 0 && n < -want) { return .Some("ERR wrong number of arguments for '${std.text.lower(name)}' command") }
@@ -19,7 +19,7 @@ pub fn refusal(db: Db, name: str, a: Vec<Vec<u8>>) -> Option<str> {
     .Some(move msg)
 }
 
-fn route(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn route(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     match name {
         "PING" | "ECHO" | "SELECT" | "INFO" | "TIME" | "CONFIG" | "COMMAND" | "WAIT" | "ROLE" | "REPLICAOF" | "SLAVEOF" | "FAILOVER" | "CLUSTER" | "READONLY" | "READWRITE" | "ASKING" | "DEBUG" | "SHUTDOWN" | "ACL" => server_command(mut db, name, a)?,
         "PUBLISH" | "SPUBLISH" | "PUBSUB" => pubsub_command(mut db, name, a)?,
@@ -51,14 +51,14 @@ pub fn exec(mut db: Db, a: Vec<Vec<u8>>) -> Reply {
 }
 
 /// One data command that `refusal` has let through; `name` is upper case.
-fn exec_known(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply {
+priv fn exec_known(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply {
     try { route(mut db, name, a)? } catch { CmdError { msg } => .Error(msg) }
 }
 
 pub fn sha_hex(data: [u8]) -> str { std.enc.hex_str(std.crypto.sha1(data)) }
 
 /// A script body without its `#!lua` line (kept blank, so line numbers hold) and whether it says `no-writes`.
-fn shebang(move source: Vec<u8>) -> (Vec<u8>, bool) fails { CmdError } {
+priv fn shebang(move source: Vec<u8>) -> (Vec<u8>, bool) fails { CmdError } {
     if source.len() < 2 || source[0] != '#' || source[1] != '!' { return (move source, false) }
     let end = std.bytes.find(source, 0, source.len(), "\n")
     let words = text(source.view_of()[2..end]).trim().split(" ")
@@ -68,7 +68,7 @@ fn shebang(move source: Vec<u8>) -> (Vec<u8>, bool) fails { CmdError } {
     (source.view_of()[end..source.len()].to_vec(), read_only)
 }
 
-fn keys_and_args(a: Vec<Vec<u8>>, mut keys: Vec<Vec<u8>>, mut argv: Vec<Vec<u8>>) fails { CmdError } {
+priv fn keys_and_args(a: Vec<Vec<u8>>, mut keys: Vec<Vec<u8>>, mut argv: Vec<Vec<u8>>) fails { CmdError } {
     let numkeys = int(a[2])?
     if numkeys < 0 { fail CmdError { msg: "ERR Number of keys can't be negative" } }
     if numkeys.to_u64() > a.len() - 3 { fail CmdError { msg: "ERR Number of keys can't be greater than number of args" } }
@@ -77,7 +77,7 @@ fn keys_and_args(a: Vec<Vec<u8>>, mut keys: Vec<Vec<u8>>, mut argv: Vec<Vec<u8>>
     argv = a.view_of()[split..].to_vec()
 }
 
-fn eval(mut db: Db, mut scripts: Map<str, Vec<u8>>, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn eval(mut db: Db, mut scripts: Map<str, Vec<u8>>, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let by_sha = name.starts_with("EVALSHA")
     let sha = if by_sha { text(a[1]) } else { sha_hex(a[1]) }
     if !by_sha && !scripts.contains(sha) { scripts.insert(sha.clone(), a[1].clone()) }
@@ -89,7 +89,7 @@ fn eval(mut db: Db, mut scripts: Map<str, Vec<u8>>, name: str, a: Vec<Vec<u8>>) 
     lua.run(mut db, body, keys, argv, sha, read_only || name.ends_with("_RO"))
 }
 
-fn script(mut scripts: Map<str, Vec<u8>>, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn script(mut scripts: Map<str, Vec<u8>>, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     need(a, 2)?
     let sub = upper(a[1])
     if sub == "LOAD" {
@@ -112,7 +112,7 @@ fn script(mut scripts: Map<str, Vec<u8>>, a: Vec<Vec<u8>>) -> Reply fails { CmdE
 }
 
 /// A client command that `refusal` has let through: scripting on top of the data commands.
-pub fn run(mut db: Db, mut scripts: Map<str, Vec<u8>>, name: str, a: Vec<Vec<u8>>) -> Reply {
+priv fn run(mut db: Db, mut scripts: Map<str, Vec<u8>>, name: str, a: Vec<Vec<u8>>) -> Reply {
     let scripting = match name {
         "EVAL" | "EVALSHA" | "EVAL_RO" | "EVALSHA_RO" | "SCRIPT" | "FUNCTION" | "FCALL" | "FCALL_RO" => true,
         _ => false,

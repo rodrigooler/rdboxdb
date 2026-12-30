@@ -1,10 +1,10 @@
 namespace rdbx.lua
 
-pub struct LuaError { value: V }
+priv struct LuaError { value: V }
 
-pub fn err(msg: str) -> LuaError { LuaError { value: .Str(rdbx.bytes(msg)) } }
+priv fn err(msg: str) -> LuaError { LuaError { value: .Str(rdbx.bytes(msg)) } }
 
-pub enum Tok {
+priv enum Tok {
     Name(str)
     Num(f64)
     Str(Vec<u8>)
@@ -13,19 +13,19 @@ pub enum Tok {
     Eof
 }
 
-fn is_alpha(c: u8) -> bool { std.text.is_ascii_alpha(c) || c == '_' }
+priv fn is_alpha(c: u8) -> bool { std.text.is_ascii_alpha(c) || c == '_' }
 
-fn is_keyword(s: str) -> bool {
+priv fn is_keyword(s: str) -> bool {
     match s {
         "and" | "break" | "do" | "else" | "elseif" | "end" | "false" | "for" | "function" | "if" | "in" | "local" | "nil" | "not" | "or" | "repeat" | "return" | "then" | "true" | "until" | "while" => true,
         _ => false,
     }
 }
 
-pub fn at_byte(s: [u8], i: u64) -> u8 { if i < s.len() { s[i] } else { 0 } }
+priv fn at_byte(s: [u8], i: u64) -> u8 { if i < s.len() { s[i] } else { 0 } }
 
 /// A decimal or `0x` numeral, as Lua's `tonumber` accepts it.
-pub fn parse_number(s: [u8]) -> Option<f64> {
+priv fn parse_number(s: [u8]) -> Option<f64> {
     let t = rdbx.text(s)
     let body = rdbx.bytes(t.trim())
     if body.len() == 0 { return .None }
@@ -44,7 +44,7 @@ pub fn parse_number(s: [u8]) -> Option<f64> {
 }
 
 /// The level of a long bracket opening at `i` (`[[` is 0, `[==[` is 2).
-fn long_open(s: [u8], i: u64) -> Option<u64> {
+priv fn long_open(s: [u8], i: u64) -> Option<u64> {
     if at_byte(s, i) != '[' { return .None }
     let n = loop (k: u64 = i + 1) {
         if at_byte(s, k) != '=' { break k - i - 1 }
@@ -54,7 +54,7 @@ fn long_open(s: [u8], i: u64) -> Option<u64> {
 }
 
 /// The index just past `]==]` of `level`, searching from `i`.
-fn long_close(s: [u8], i: u64, level: u64) -> u64 fails { LuaError } {
+priv fn long_close(s: [u8], i: u64, level: u64) -> u64 fails { LuaError } {
     for k in i..s.len() {
         if s[k] == ']' {
             let all = true
@@ -65,7 +65,7 @@ fn long_close(s: [u8], i: u64, level: u64) -> u64 fails { LuaError } {
     fail err("unfinished long string or comment")
 }
 
-fn quoted(s: [u8], start: u64, mut out: Vec<u8>) -> u64 fails { LuaError } {
+priv fn quoted(s: [u8], start: u64, mut out: Vec<u8>) -> u64 fails { LuaError } {
     let quote = s[start]
     loop (i: u64 = start + 1) {
         if i >= s.len() || s[i] == '\n' { fail err("unfinished string") }
@@ -98,7 +98,7 @@ fn quoted(s: [u8], start: u64, mut out: Vec<u8>) -> u64 fails { LuaError } {
     }
 }
 
-fn symbol_at(s: [u8], i: u64) -> str fails { LuaError } {
+priv fn symbol_at(s: [u8], i: u64) -> str fails { LuaError } {
     let rest = rdbx.text(s[i..std.num.min(i + 3, s.len())])
     if rest.starts_with("...") { return "..." }
     let two = ["==", "~=", "<=", ">=", ".."]
@@ -108,7 +108,7 @@ fn symbol_at(s: [u8], i: u64) -> str fails { LuaError } {
     fail err("unexpected symbol near '$rest'")
 }
 
-pub fn lex(s: [u8]) -> Vec<Tok> fails { LuaError } {
+priv fn lex(s: [u8]) -> Vec<Tok> fails { LuaError } {
     let out: Vec<Tok> = []
     loop (i: u64 = 0) {
         if i >= s.len() { break }

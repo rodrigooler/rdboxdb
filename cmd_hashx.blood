@@ -1,7 +1,7 @@
 namespace rdbx
 
 /// `FIELDS numfields field [value]` at `at`; returns where the fields start and how many.
-fn fields_at(a: Vec<Vec<u8>>, at: u64, per: u64) -> (u64, u64) fails { CmdError } {
+priv fn fields_at(a: Vec<Vec<u8>>, at: u64, per: u64) -> (u64, u64) fails { CmdError } {
     if at + 1 >= a.len() || upper(a[at]) != "FIELDS" { fail CmdError { msg: "ERR Mandatory argument FIELDS is missing or not at the right position" } }
     let cmd = upper(a[0])
     let extended = cmd == "HGETEX" || cmd == "HSETEX"
@@ -15,15 +15,15 @@ fn fields_at(a: Vec<Vec<u8>>, at: u64, per: u64) -> (u64, u64) fails { CmdError 
     (at + 2, n)
 }
 
-fn has_field(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> bool fails { CmdError } {
+priv fn has_field(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> bool fails { CmdError } {
     db.expect(key, .Hash)? && db.hashes.get_view(key) is .Some(h) && h.contains(field)
 }
 
-fn deadline(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> Option<u64> {
+priv fn deadline(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> Option<u64> {
     if db.hexp.get_view(key) is .Some(t) { t.lookup(field) } else { .None }
 }
 
-pub fn set_deadline(mut db: Db, key: Vec<u8>, field: Vec<u8>, at: u64) {
+priv fn set_deadline(mut db: Db, key: Vec<u8>, field: Vec<u8>, at: u64) {
     let times = db.hexp.take_or(key, Map.new())
     times.insert(field.clone(), at)
     db.hexp.insert(key.clone(), move times)
@@ -31,7 +31,7 @@ pub fn set_deadline(mut db: Db, key: Vec<u8>, field: Vec<u8>, at: u64) {
     db.dirty = true
 }
 
-pub fn clear_deadline(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> bool {
+priv fn clear_deadline(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> bool {
     if db.hexp.index_of_opt(key) is .Some(i) {
         let all = db.hexp.values_view_mut()
         if all[i].remove(field).is_none() { return false }
@@ -42,7 +42,7 @@ pub fn clear_deadline(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> bool {
     false
 }
 
-pub fn delete_field(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> bool fails { CmdError } {
+priv fn delete_field(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> bool fails { CmdError } {
     if !has_field(mut db, key, field)? { return false }
     let _ = clear_deadline(mut db, key, field)
     let i = db.open(key, .Hash)?
@@ -54,7 +54,7 @@ pub fn delete_field(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> bool fails { Cm
 }
 
 /// The absolute millisecond an `EX|PX|EXAT|PXAT n` option means.
-fn when(db: Db, name: str, opt: str, b: Vec<u8>) -> u64 fails { CmdError } {
+priv fn when(db: Db, name: str, opt: str, b: Vec<u8>) -> u64 fails { CmdError } {
     let n = int(b)?
     let bad = CmdError { msg: "ERR invalid expire time in '$name' command" }
     if n < 0 || n > 70_368_744_177_663 { fail bad }
@@ -63,7 +63,7 @@ fn when(db: Db, name: str, opt: str, b: Vec<u8>) -> u64 fails { CmdError } {
     at.to_u64()
 }
 
-fn expire_fields(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn expire_fields(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let cmd = std.text.lower(name)
     let opt = if name == "HEXPIRE" { "EX" } else if name == "HPEXPIRE" { "PX" } else if name == "HEXPIREAT" { "EXAT" } else { "PXAT" }
     let at = when(db, cmd, opt, a[2])?
@@ -92,7 +92,7 @@ fn expire_fields(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdErr
     .Array(out)
 }
 
-fn field_times(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn field_times(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let got = fields_at(a, 2, 1)?
     let _ = db.expect(a[1], .Hash)?
     let out: Vec<Reply> = []
@@ -119,7 +119,7 @@ fn field_times(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError
     .Array(out)
 }
 
-fn get_and(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn get_and(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let option = if name == "HGETEX" { upper(a[2]) } else { "" }
     let timed = option == "EX" || option == "PX" || option == "EXAT" || option == "PXAT"
     let at: u64 = if timed { when(db, "hgetex", option, a[3])? } else { 0 }
@@ -141,7 +141,7 @@ fn get_and(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     .Array(out)
 }
 
-fn set_fields(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn set_fields(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let fnx = false
     let fxx = false
     let keep = false
@@ -181,7 +181,7 @@ fn set_fields(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     .Int(1)
 }
 
-fn random_fields(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn random_fields(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let many = a.len() > 2
     let count: i64 = if many { signed_count(a[2])? } else { 1 }
     let values = a.len() == 4 && upper(a[3]) == "WITHVALUES"
@@ -201,12 +201,12 @@ fn random_fields(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     if values { .Pairs(out) } else { .Array(out) }
 }
 
-fn any_of(mut db: Db, items: Vec<Vec<u8>>) -> Reply {
+priv fn any_of(mut db: Db, items: Vec<Vec<u8>>) -> Reply {
     if items.len() == 0 { .Nil } else { bulk(items[db.random() % items.len()]) }
 }
 
 /// The indexes `*RANDMEMBER count` returns: distinct when positive, repeating when negative.
-pub fn picks(mut db: Db, n: u64, count: i64) -> Vec<u64> fails { CmdError } {
+priv fn picks(mut db: Db, n: u64, count: i64) -> Vec<u64> fails { CmdError } {
     let out: Vec<u64> = []
     if n == 0 { return out }
     if count < 0 {
@@ -226,7 +226,7 @@ pub fn picks(mut db: Db, n: u64, count: i64) -> Vec<u64> fails { CmdError } {
     out
 }
 
-pub fn hash_extra_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn hash_extra_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     match name {
         "HEXPIRE" | "HPEXPIRE" | "HEXPIREAT" | "HPEXPIREAT" => expire_fields(mut db, name, a)?,
         "HTTL" | "HPTTL" | "HEXPIRETIME" | "HPEXPIRETIME" | "HPERSIST" => field_times(mut db, name, a)?,

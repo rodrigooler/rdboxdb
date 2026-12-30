@@ -1,18 +1,18 @@
 namespace rdbx
 
-fn unsupported(what: str) -> CmdError { CmdError { msg: "ERR $what is not supported by rdboxdb (single in-memory test node)" } }
+priv fn unsupported(what: str) -> CmdError { CmdError { msg: "ERR $what is not supported by rdboxdb (single in-memory test node)" } }
 
-fn unknown_sub(name: str, sub: Vec<u8>) -> CmdError { CmdError { msg: "ERR unknown subcommand '${text(sub)}'. Try $name HELP." } }
+priv fn unknown_sub(name: str, sub: Vec<u8>) -> CmdError { CmdError { msg: "ERR unknown subcommand '${text(sub)}'. Try $name HELP." } }
 
 /// The settings `CONFIG GET` reports; every one is true of this server.
-const CONFIG: str = "maxmemory 0 maxmemory-policy noeviction databases 16 appendonly no timeout 0 notify-keyspace-events _ save _ hash-max-listpack-entries 512 hash-max-listpack-value 64 list-max-listpack-size -2 set-max-intset-entries 512 set-max-listpack-entries 128 set-max-listpack-value 64 zset-max-listpack-entries 128 zset-max-listpack-value 64 proto-max-bulk-len 67108864"
+priv const CONFIG: str = "maxmemory 0 maxmemory-policy noeviction databases 16 appendonly no timeout 0 notify-keyspace-events _ save _ hash-max-listpack-entries 512 hash-max-listpack-value 64 list-max-listpack-size -2 set-max-intset-entries 512 set-max-listpack-entries 128 set-max-listpack-value 64 zset-max-listpack-entries 128 zset-max-listpack-value 64 proto-max-bulk-len 67108864"
 
-fn config_value(db: Db, name: str, value: str) -> Vec<u8> {
+priv fn config_value(db: Db, name: str, value: str) -> Vec<u8> {
     if name == "requirepass" { return db.password.clone() }
     bytes(if value == "_" { "" } else { value })
 }
 
-fn config(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn config(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let sub = upper(a[1])
     if sub == "GET" && a.len() >= 3 {
         let words = "$CONFIG requirepass _".split(" ")
@@ -42,7 +42,7 @@ fn config(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     fail unknown_sub("CONFIG", a[1])
 }
 
-fn info(mut db: Db) -> Reply {
+priv fn info(mut db: Db) -> Reply {
     let text_ = "$INFO_TEXT# Keyspace\r\n"
     let current = db.index
     for n in 0..DATABASES {
@@ -53,7 +53,7 @@ fn info(mut db: Db) -> Reply {
     .Verbatim(text_)
 }
 
-pub fn server_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn server_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     match name {
         "PING" => if a.len() > 2 { fail wrong_args("ping") } else if a.len() > 1 { bulk(a[1]) } else { .Status("PONG") },
         "ECHO" => bulk(a[1]),

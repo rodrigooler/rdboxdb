@@ -1,12 +1,12 @@
 namespace rdbx
 
-fn database(b: Vec<u8>) -> u64 fails { CmdError } {
+priv fn database(b: Vec<u8>) -> u64 fails { CmdError } {
     let n = int(b)?
     if n < 0 || n >= DATABASES.to_i64() { fail CmdError { msg: "ERR DB index is out of range" } }
     n.to_u64()
 }
 
-fn copy(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn copy(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let replace = false
     let here = db.index
     let there = here
@@ -29,7 +29,7 @@ fn copy(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     .Int(if done { 1 } else { 0 })
 }
 
-fn move_key(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn move_key(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let here = db.index
     let there = database(a[2])?
     if here == there { fail CmdError { msg: "ERR source and destination objects are the same" } }
@@ -44,7 +44,7 @@ fn move_key(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     .Int(1)
 }
 
-fn swap_databases(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn swap_databases(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let first = database(a[1])?
     let second = database(a[2])?
     let here = db.index
@@ -65,19 +65,19 @@ fn swap_databases(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     ok()
 }
 
-fn is_integer(s: Vec<u8>) -> bool {
+priv fn is_integer(s: Vec<u8>) -> bool {
     if s.len() == 0 || s.len() > 20 { return false }
     let n = try { std.num.parse_i64_bytes(s)? } catch { std.Malformed { .. } | std.Overflow { .. } => return false }
     bytes("$n") == s
 }
 
-fn short(items: [Vec<u8>]) -> bool {
+priv fn short(items: [Vec<u8>]) -> bool {
     for s in items { if s.len() > 64 { return false } }
     true
 }
 
 /// The encoding Redis would pick for the value as it is now.
-fn encoding(mut db: Db, key: Vec<u8>) -> str {
+priv fn encoding(mut db: Db, key: Vec<u8>) -> str {
     let k = db.kind(key)
     if k == .Str {
         if db.strs.get_cloned(key) is .Some(s) {
@@ -105,7 +105,7 @@ fn encoding(mut db: Db, key: Vec<u8>) -> str {
     "stream"
 }
 
-fn object(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn object(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let sub = upper(a[1])
     if a.len() != 3 || (sub != "ENCODING" && sub != "REFCOUNT" && sub != "IDLETIME" && sub != "FREQ") {
         fail CmdError { msg: "ERR unknown subcommand or wrong number of arguments for '${text(a[1])}'. Try OBJECT HELP." }
@@ -117,7 +117,7 @@ fn object(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
 }
 
 /// The value `pattern` names for `element`: `*` is replaced, `->field` reads a hash.
-fn pattern_value(mut db: Db, pattern: Vec<u8>, element: Vec<u8>) -> Option<Vec<u8>> {
+priv fn pattern_value(mut db: Db, pattern: Vec<u8>, element: Vec<u8>) -> Option<Vec<u8>> {
     if pattern == ['#'] { return .Some(element.clone()) }
     let .Some(star) = std.bytes.find_byte_opt(pattern, '*') else { return .None }
     let arrow = loop (i: u64 = star + 1) {
@@ -137,9 +137,9 @@ fn pattern_value(mut db: Db, pattern: Vec<u8>, element: Vec<u8>) -> Option<Vec<u
     db.strs.get_cloned(key)
 }
 
-struct Ranked { score: f64, text: Vec<u8>, element: Vec<u8> }
+priv struct Ranked { score: f64, text: Vec<u8>, element: Vec<u8> }
 
-fn sort(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn sort(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let desc = false
     let alpha = false
     let offset: i64 = 0
@@ -229,7 +229,7 @@ fn sort(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     .Array(out)
 }
 
-pub fn generic_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn generic_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     match name {
         "COPY" => copy(mut db, a)?,
         "MOVE" => move_key(mut db, a)?,

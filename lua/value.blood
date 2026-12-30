@@ -1,6 +1,6 @@
 namespace rdbx.lua
 
-pub enum V {
+priv enum V {
     Nil
     Bool(bool)
     Num(f64)
@@ -14,7 +14,7 @@ pub enum V {
 
 /// A table key; numbers by their bits.
 @derive(Eq, Hash)
-pub enum K {
+priv enum K {
     B(bool)
     N(u64)
     S(Vec<u8>)
@@ -24,10 +24,10 @@ pub enum K {
     Z
 }
 
-struct Pair { key: V, val: V }
+priv struct Pair { key: V, val: V }
 
 /// `arr` holds keys `1..=arr.len()`; everything else is in `map`, where a removed key keeps a nil value so `next` stays valid.
-pub struct Table {
+priv struct Table {
     arr: Vec<V>
     map: Map<K, Pair>
     /// The metatable's index, or `NONE`.
@@ -35,15 +35,15 @@ pub struct Table {
 }
 
 /// What `redis.register_function` recorded while a library loaded.
-pub struct Registered {
+priv struct Registered {
     info: rdbx.FunctionInfo
     callback: V
 }
 
 @derive(Copy)
-struct Closure { proto: u64, scope: u64 }
+priv struct Closure { proto: u64, scope: u64 }
 
-struct Scope {
+priv struct Scope {
     parent: u64
     names: Vec<str>
     vals: Vec<V>
@@ -52,37 +52,37 @@ struct Scope {
 
 /// Everything a script run owns. Tables, closures and scopes are indices, so no collector is needed.
 pub struct Vm {
-    db: rdbx.Db
-    tables: Vec<Table>
-    funcs: Vec<Closure>
-    scopes: Vec<Scope>
-    globals: Map<str, V>
-    steps: u64
-    depth: u64
-    read_only: bool
-    registered: Vec<Registered>
+    pub db: rdbx.Db
+    pub tables: Vec<Table>
+    pub funcs: Vec<Closure>
+    pub scopes: Vec<Scope>
+    pub globals: Map<str, V>
+    pub steps: u64
+    pub depth: u64
+    pub read_only: bool
+    pub registered: Vec<Registered>
 }
 
 /// Runaway scripts stop here instead of hanging the single-threaded server.
-const MAX_STEPS: u64 = 20_000_000
+priv const MAX_STEPS: u64 = 20_000_000
 /// Nested expressions, blocks and calls; far below what the native stack holds.
-const MAX_DEPTH: u64 = 1500
+priv const MAX_DEPTH: u64 = 1500
 
 /// One level deeper in the evaluator; every caller takes the level back with `defer`.
-pub fn enter(mut vm: Vm) fails { LuaError } {
+priv fn enter(mut vm: Vm) fails { LuaError } {
     tick(mut vm)?
     if vm.depth >= MAX_DEPTH { fail err("stack overflow") }
     vm.depth += 1
 }
 
-pub fn tick(mut vm: Vm) fails { LuaError } {
+priv fn tick(mut vm: Vm) fails { LuaError } {
     vm.steps += 1
     if vm.steps > MAX_STEPS { fail err("script exceeded the step limit") }
 }
 
-pub fn str_value(s: str) -> V { .Str(rdbx.bytes(s)) }
+priv fn str_value(s: str) -> V { .Str(rdbx.bytes(s)) }
 
-pub fn truthy(v: V) -> bool {
+priv fn truthy(v: V) -> bool {
     match v {
         .Nil => false,
         .Bool(b) => b,
@@ -90,7 +90,7 @@ pub fn truthy(v: V) -> bool {
     }
 }
 
-pub fn type_name(v: V) -> str {
+priv fn type_name(v: V) -> str {
     match v {
         .Nil => "nil",
         .Bool(_) => "boolean",
@@ -102,7 +102,7 @@ pub fn type_name(v: V) -> str {
     }
 }
 
-pub fn to_number(v: V) -> Option<f64> {
+priv fn to_number(v: V) -> Option<f64> {
     match v {
         .Num(n) => .Some(n),
         .Str(s) => parse_number(s),
@@ -110,14 +110,14 @@ pub fn to_number(v: V) -> Option<f64> {
     }
 }
 
-pub fn number_of(v: V, what: str) -> f64 fails { LuaError } {
+priv fn number_of(v: V, what: str) -> f64 fails { LuaError } {
     if to_number(v) is .Some(n) { return n }
     let t = type_name(v)
     fail err("attempt to $what a $t value")
 }
 
 /// What `tostring` shows.
-pub fn display(v: V) -> Vec<u8> {
+priv fn display(v: V) -> Vec<u8> {
     match v {
         .Nil => rdbx.bytes("nil"),
         .Bool(b) => rdbx.bytes(if b { "true" } else { "false" }),
@@ -130,7 +130,7 @@ pub fn display(v: V) -> Vec<u8> {
     }
 }
 
-pub fn equal(a: V, b: V) -> bool {
+priv fn equal(a: V, b: V) -> bool {
     match a {
         .Nil => b is .Nil,
         .Bool(x) => if b is .Bool(y) { x == y } else { false },
@@ -143,7 +143,7 @@ pub fn equal(a: V, b: V) -> bool {
     }
 }
 
-pub fn key_of(v: V) -> K {
+priv fn key_of(v: V) -> K {
     match v {
         .Nil => .Z,
         .Bool(b) => .B(b),
@@ -157,7 +157,7 @@ pub fn key_of(v: V) -> K {
 }
 
 /// The 0-based slot when `v` is a positive integer.
-fn array_index(v: V) -> Option<u64> {
+priv fn array_index(v: V) -> Option<u64> {
     if v is .Num(n) && n >= 1.0 && n < 1.0e15 && n.to_i64().to_f64() == n { .Some(n.to_u64() - 1) } else { .None }
 }
 
@@ -184,7 +184,7 @@ pub fn Vm.meta(vm: Vm, v: V, event: str) -> V {
     if v is .Table(t) && vm.tables[t].meta != NONE { vm.field(vm.tables[t].meta, event) } else { .Nil }
 }
 
-fn map_set(mut t: Table, key: V, move val: V) {
+priv fn map_set(mut t: Table, key: V, move val: V) {
     let k = key_of(key)
     if t.map.index_of_opt(k) is .Some(i) {
         let pairs = t.map.values_view_mut()
@@ -194,7 +194,7 @@ fn map_set(mut t: Table, key: V, move val: V) {
     }
 }
 
-fn table_set(mut t: Table, key: V, move val: V) {
+priv fn table_set(mut t: Table, key: V, move val: V) {
     if array_index(key) is .Some(i) {
         if i < t.arr.len() {
             t.arr[i] = move val

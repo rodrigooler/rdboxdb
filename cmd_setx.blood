@@ -1,13 +1,13 @@
 namespace rdbx
 
-fn members(mut db: Db, key: Vec<u8>) -> Set<Vec<u8>> fails { CmdError } {
+priv fn members(mut db: Db, key: Vec<u8>) -> Set<Vec<u8>> fails { CmdError } {
     let out: Set<Vec<u8>> = Set.new()
     for m in move set_members(mut db, key)? { let _ = out.insert(move m) }
     out
 }
 
 /// `inter`, `union` or `diff` of the sets at `a[from..to]`.
-fn combine(mut db: Db, op: str, a: Vec<Vec<u8>>, from: u64, to: u64) -> Vec<Vec<u8>> fails { CmdError } {
+priv fn combine(mut db: Db, op: str, a: Vec<Vec<u8>>, from: u64, to: u64) -> Vec<Vec<u8>> fails { CmdError } {
     let sets: Vec<Set<Vec<u8>>> = []
     for i in from..to { sets.push(members(mut db, a[i])?) }
     if op == "UNION" {
@@ -25,7 +25,7 @@ fn combine(mut db: Db, op: str, a: Vec<Vec<u8>>, from: u64, to: u64) -> Vec<Vec<
     out
 }
 
-fn store_set(mut db: Db, key: Vec<u8>, items: Vec<Vec<u8>>) -> Reply {
+priv fn store_set(mut db: Db, key: Vec<u8>, items: Vec<Vec<u8>>) -> Reply {
     if items.len() == 0 {
         let _ = db.remove_key(key)
     } else {
@@ -37,14 +37,14 @@ fn store_set(mut db: Db, key: Vec<u8>, items: Vec<Vec<u8>>) -> Reply {
 }
 
 /// `numkeys key... [LIMIT n]` starting at `at`.
-pub fn num_keys(a: Vec<Vec<u8>>, at: u64) -> u64 fails { CmdError } {
+priv fn num_keys(a: Vec<Vec<u8>>, at: u64) -> u64 fails { CmdError } {
     let n = try { std.num.parse_i64(text(a[at]))? } catch { std.Malformed { .. } | std.Overflow { .. } => fail CmdError { msg: "ERR numkeys should be greater than 0" } }
     if n <= 0 { fail CmdError { msg: "ERR numkeys should be greater than 0" } }
     if n.to_u64() > a.len() - at - 1 { fail CmdError { msg: "ERR Number of keys can't be greater than number of args" } }
     n.to_u64()
 }
 
-pub fn limit_after(a: Vec<Vec<u8>>, at: u64) -> u64 fails { CmdError } {
+priv fn limit_after(a: Vec<Vec<u8>>, at: u64) -> u64 fails { CmdError } {
     if at == a.len() { return std.u64.MAX }
     if at + 2 != a.len() || upper(a[at]) != "LIMIT" { fail syntax() }
     let n = int(a[at + 1])?
@@ -52,7 +52,7 @@ pub fn limit_after(a: Vec<Vec<u8>>, at: u64) -> u64 fails { CmdError } {
     if n == 0 { std.u64.MAX } else { n.to_u64() }
 }
 
-pub fn set_extra_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn set_extra_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     match name {
         "SINTER" | "SUNION" | "SDIFF" => .Set(bulk_list(combine(mut db, text(bytes(name).view_of()[1..]), a, 1, a.len())?)),
         "SINTERSTORE" => store_set(mut db, a[1], combine(mut db, "INTER", a, 2, a.len())?),

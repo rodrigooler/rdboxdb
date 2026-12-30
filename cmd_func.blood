@@ -1,6 +1,6 @@
 namespace rdbx
 
-fn library_name(line: str) -> str fails { CmdError } {
+priv fn library_name(line: str) -> str fails { CmdError } {
     let words = line.trim().split(" ")
     let engine = words[0].trim()
     if std.text.lower(engine) != "lua" { fail CmdError { msg: "ERR Engine '$engine' not found" } }
@@ -20,7 +20,7 @@ fn library_name(line: str) -> str fails { CmdError } {
     name
 }
 
-fn load_library(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn load_library(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let replace = a.len() == 4 && upper(a[2]) == "REPLACE"
     if a.len() != 3 && !replace { fail CmdError { msg: "ERR Unknown option given: ${text(a[2])}" } }
     let source = a[a.len() - 1]
@@ -41,7 +41,7 @@ fn load_library(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
 }
 
 /// The library holding function `name`.
-fn owner(db: Db, name: str) -> Option<str> {
+priv fn owner(db: Db, name: str) -> Option<str> {
     for library in db.libraries.keys_view() {
         if db.libraries.get_view(library) is .Some(l) {
             if l.functions.any({ f => f.name == name }) { return .Some(library.clone()) }
@@ -50,7 +50,7 @@ fn owner(db: Db, name: str) -> Option<str> {
     .None
 }
 
-fn list_libraries(db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn list_libraries(db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let with_code = false
     let pattern: Vec<u8> = bytes("*")
     loop (i: u64 = 2) {
@@ -83,7 +83,7 @@ fn list_libraries(db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     .Array(out)
 }
 
-fn function_command(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn function_command(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     need(a, 2)?
     match upper(a[1]) {
         "LOAD" => {
@@ -105,7 +105,7 @@ fn function_command(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     }
 }
 
-fn fcall(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn fcall(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let keys: Vec<Vec<u8>> = []
     let argv: Vec<Vec<u8>> = []
     keys_and_args(a, mut keys, mut argv)?

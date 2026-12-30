@@ -1,32 +1,32 @@
 namespace rdbx
 
 /// A message waiting to be written to one subscriber.
-pub struct Delivery {
+priv struct Delivery {
     fd: i32
     msg: Reply
 }
 
 /// Who listens where; lives in `Db` so that `PUBLISH` also works from Lua.
 pub struct PubSub {
-    channels: Map<Vec<u8>, Set<i32>>
-    patterns: Map<Vec<u8>, Set<i32>>
-    shards: Map<Vec<u8>, Set<i32>>
-    out: Vec<Delivery>
+    pub channels: Map<Vec<u8>, Set<i32>>
+    pub patterns: Map<Vec<u8>, Set<i32>>
+    pub shards: Map<Vec<u8>, Set<i32>>
+    pub out: Vec<Delivery>
 }
 
 pub fn PubSub.new() -> PubSub { PubSub { channels: Map.new(), patterns: Map.new(), shards: Map.new(), out: [] } }
 
 /// What a subscription names.
 @derive(Copy, Eq)
-pub enum Topic { Channel, Pattern, Shard }
+priv enum Topic { Channel, Pattern, Shard }
 
-fn listen(mut table: Map<Vec<u8>, Set<i32>>, name: Vec<u8>, fd: i32) {
+priv fn listen(mut table: Map<Vec<u8>, Set<i32>>, name: Vec<u8>, fd: i32) {
     let i = table.ensure(name.clone(), Set.new())
     let all = table.values_view_mut()
     let _ = all[i].insert(fd)
 }
 
-fn unlisten(mut table: Map<Vec<u8>, Set<i32>>, name: Vec<u8>, fd: i32) {
+priv fn unlisten(mut table: Map<Vec<u8>, Set<i32>>, name: Vec<u8>, fd: i32) {
     if table.index_of_opt(name) is .Some(i) {
         let all = table.values_view_mut()
         let _ = all[i].remove(fd)
@@ -51,12 +51,12 @@ pub fn PubSub.leave(mut p: PubSub, name: Vec<u8>, fd: i32, topic: Topic) {
 }
 
 /// Queues a message for every subscriber in `subs` and returns how many there are.
-fn send(mut out: Vec<Delivery>, subs: Set<i32>, msg: Vec<Vec<u8>>) -> i64 {
+priv fn send(mut out: Vec<Delivery>, subs: Set<i32>, msg: Vec<Vec<u8>>) -> i64 {
     for fd in subs.items_view() { out.push(Delivery { fd, msg: .Push(bulk_list(msg.clone())) }) }
     subs.len().to_i64()
 }
 
-fn publish(mut p: PubSub, channel: Vec<u8>, body: Vec<u8>) -> i64 {
+priv fn publish(mut p: PubSub, channel: Vec<u8>, body: Vec<u8>) -> i64 {
     let n: i64 = 0
     if p.channels.get_view(channel) is .Some(subs) { n += send(mut p.out, subs, [bytes("message"), channel.clone(), body.clone()]) }
     let names = p.patterns.keys_view()
@@ -67,15 +67,15 @@ fn publish(mut p: PubSub, channel: Vec<u8>, body: Vec<u8>) -> i64 {
     n
 }
 
-fn publish_shard(mut p: PubSub, channel: Vec<u8>, body: Vec<u8>) -> i64 {
+priv fn publish_shard(mut p: PubSub, channel: Vec<u8>, body: Vec<u8>) -> i64 {
     if p.shards.get_view(channel) is .Some(subs) { send(mut p.out, subs, [bytes("smessage"), channel.clone(), body.clone()]) } else { 0 }
 }
 
-fn channel_names(table: Map<Vec<u8>, Set<i32>>, a: Vec<Vec<u8>>) -> Reply {
+priv fn channel_names(table: Map<Vec<u8>, Set<i32>>, a: Vec<Vec<u8>>) -> Reply {
     bulks([c.clone() for c in table.keys_view() if a.len() < 3 || glob(a[2], c)])
 }
 
-fn channel_counts(table: Map<Vec<u8>, Set<i32>>, a: Vec<Vec<u8>>) -> Reply {
+priv fn channel_counts(table: Map<Vec<u8>, Set<i32>>, a: Vec<Vec<u8>>) -> Reply {
     let out: Vec<Reply> = []
     for i in 2..a.len() {
         let n = if table.get_view(a[i]) is .Some(s) { s.len() } else { 0 }
@@ -86,7 +86,7 @@ fn channel_counts(table: Map<Vec<u8>, Set<i32>>, a: Vec<Vec<u8>>) -> Reply {
 }
 
 /// `(S)PUBLISH` and `PUBSUB`; the subscribe family needs the connection and lives in the server.
-pub fn pubsub_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn pubsub_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     if name == "PUBLISH" { return .Int(publish(mut db.pubsub, a[1], a[2])) }
     if name == "SPUBLISH" { return .Int(publish_shard(mut db.pubsub, a[1], a[2])) }
     let sub = upper(a[1])

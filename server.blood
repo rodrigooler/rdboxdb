@@ -1,11 +1,11 @@
 namespace rdbx
 
-const LISTENER: u64 = 9223372036854775808
+priv const LISTENER: u64 = 9223372036854775808
 
-const OUT_HARD: u64 = 33_554_432
-const OUT_SOFT: u64 = 8_388_608
+priv const OUT_HARD: u64 = 33_554_432
+priv const OUT_SOFT: u64 = 8_388_608
 
-struct Conn {
+priv struct Conn {
     fd: i32
     id: u64
     name: Vec<u8>
@@ -39,11 +39,11 @@ struct Conn {
     blocked: bool
 }
 
-fn Conn.new(fd: i32, id: u64) -> Conn {
+priv fn Conn.new(fd: i32, id: u64) -> Conn {
     Conn { fd, id, name: [], dbi: 0, authed: false, watched: [], multi_bad: false, ask: [], shards: Set.new(), soft_since: 0, proto: 2, channels: Set.new(), patterns: Set.new(), inbox: std.bytes.Bytes.with_capacity(4096), outbox: std.bytes.Bytes.with_capacity(4096), sent: 0, waiting: false, parked: [], deadline: 0, multi: false, queued: [], closing: false, blocked: false }
 }
 
-struct Server {
+priv struct Server {
     db: Db
     scripts: Map<str, Vec<u8>>
     conns: Map<i32, Conn>
@@ -55,17 +55,17 @@ struct Server {
     spare: Vec<Vec<u8>>
 }
 
-fn wall_ms() -> u64 needs { std.sys.Clock } {
+priv fn wall_ms() -> u64 needs { std.sys.Clock } {
     let t = std.sys.Clock.wall()
     (t.ns / 1_000_000).to_u64()
 }
 
-fn Conn.subscribed(c: Conn) -> u64 { c.channels.len() + c.patterns.len() + c.shards.len() }
+priv fn Conn.subscribed(c: Conn) -> u64 { c.channels.len() + c.patterns.len() + c.shards.len() }
 
-fn subscription(kind: str, move name: Reply, count: u64) -> Reply { .Push([word(kind), name, .Int(count.to_i64())]) }
+priv fn subscription(kind: str, move name: Reply, count: u64) -> Reply { .Push([word(kind), name, .Int(count.to_i64())]) }
 
 /// `(P|S)SUBSCRIBE` and `(P|S)UNSUBSCRIBE`: one confirmation per name.
-fn subscribe(mut c: Conn, mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply {
+priv fn subscribe(mut c: Conn, mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply {
     let kind = std.text.lower(name)
     let topic: Topic = if name.starts_with("P") { .Pattern } else if name.starts_with("S") && name != "SUBSCRIBE" { .Shard } else { .Channel }
     let joining = !name.ends_with("UNSUBSCRIBE")
@@ -103,9 +103,9 @@ fn subscribe(mut c: Conn, mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply {
 }
 
 /// The count a confirmation reports: shard channels apart, the others together.
-fn Conn.joined(c: Conn, topic: Topic) -> u64 { if topic == .Shard { c.shards.len() } else { c.channels.len() + c.patterns.len() } }
+priv fn Conn.joined(c: Conn, topic: Topic) -> u64 { if topic == .Shard { c.shards.len() } else { c.channels.len() + c.patterns.len() } }
 
-fn leave_all(mut c: Conn, mut db: Db) {
+priv fn leave_all(mut c: Conn, mut db: Db) {
     for n in c.channels.items_view() { db.pubsub.leave(n, c.fd, .Channel) }
     for n in c.patterns.items_view() { db.pubsub.leave(n, c.fd, .Pattern) }
     for n in c.shards.items_view() { db.pubsub.leave(n, c.fd, .Shard) }
@@ -114,7 +114,7 @@ fn leave_all(mut c: Conn, mut db: Db) {
     c.shards.clear()
 }
 
-fn unwatch(mut c: Conn, mut db: Db) {
+priv fn unwatch(mut c: Conn, mut db: Db) {
     for k in c.watched {
         if db.watchers.index_of_opt(k) is .Some(i) {
             let all = db.watchers.values_view_mut()
@@ -126,7 +126,7 @@ fn unwatch(mut c: Conn, mut db: Db) {
     let _ = db.broken.remove(c.fd)
 }
 
-fn watch_keys(mut c: Conn, mut db: Db, a: Vec<Vec<u8>>) {
+priv fn watch_keys(mut c: Conn, mut db: Db, a: Vec<Vec<u8>>) {
     let n = db.index
     for i in 1..a.len() {
         // Expire it now, so only a later death breaks the watch.
@@ -140,7 +140,7 @@ fn watch_keys(mut c: Conn, mut db: Db, a: Vec<Vec<u8>>) {
 }
 
 /// A watched key that expired since `WATCH` also breaks the transaction.
-fn expire_watched(c: Conn, mut db: Db) {
+priv fn expire_watched(c: Conn, mut db: Db) {
     let current = db.index
     for full in c.watched {
         let at = std.bytes.find_byte_opt(full, ':') ?? 0
@@ -151,7 +151,7 @@ fn expire_watched(c: Conn, mut db: Db) {
     db.select(current)
 }
 
-fn auth(mut c: Conn, db: Db, a: Vec<Vec<u8>>) -> Reply {
+priv fn auth(mut c: Conn, db: Db, a: Vec<Vec<u8>>) -> Reply {
     if a.len() > 3 { return .Error("ERR syntax error") }
     let user_ok = a.len() == 2 || text(a[1]) == "default"
     if db.password.len() == 0 {
@@ -164,11 +164,11 @@ fn auth(mut c: Conn, db: Db, a: Vec<Vec<u8>>) -> Reply {
     ok()
 }
 
-fn client_name_ok(b: Vec<u8>) -> bool {
+priv fn client_name_ok(b: Vec<u8>) -> bool {
     !b.any { c => c < '!' || c > '~' }
 }
 
-fn client_line(c: Conn) -> str {
+priv fn client_line(c: Conn) -> str {
     let name = text(c.name)
     let cmd = if c.parked.len() > 0 { std.text.lower(text(c.parked[0])) } else { "client" }
     let multi: i64 = if c.multi { c.queued.len().to_i64() } else { -1 }
@@ -176,7 +176,7 @@ fn client_line(c: Conn) -> str {
 }
 
 /// `CLIENT` subcommands that only concern the asking connection; `None` needs the server.
-fn client_own(mut c: Conn, a: Vec<Vec<u8>>) -> Option<Reply> {
+priv fn client_own(mut c: Conn, a: Vec<Vec<u8>>) -> Option<Reply> {
     let sub = upper(a[1])
     if sub == "ID" && a.len() == 2 { return .Some(.Int(c.id.to_i64())) }
     if sub == "GETNAME" && a.len() == 2 { return .Some(if c.name.len() == 0 { .Nil } else { bulk(c.name) }) }
@@ -194,7 +194,7 @@ fn client_own(mut c: Conn, a: Vec<Vec<u8>>) -> Option<Reply> {
 }
 
 /// Arguments of `HELLO [2|3 [AUTH user password] [SETNAME name]]`.
-fn hello(mut c: Conn, db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn hello(mut c: Conn, db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let proto = c.proto
     if a.len() > 1 {
         let want = try { std.num.parse_i64(text(a[1]))? } catch { std.Malformed { .. } | std.Overflow { .. } => fail CmdError { msg: "ERR Protocol version is not an integer or out of range" } }
@@ -225,7 +225,7 @@ fn hello(mut c: Conn, db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
 }
 
 /// Writes the messages this command published to its own client, right after its reply.
-fn deliver_own(mut c: Conn, mut db: Db) {
+priv fn deliver_own(mut c: Conn, mut db: Db) {
     if db.pubsub.out.len() == 0 { return }
     for d in move std.mem.take(mut db.pubsub.out) {
         if d.fd == c.fd { encode(mut c.outbox, d.msg, c.proto) } else { db.pubsub.out.push(d) }
@@ -233,7 +233,7 @@ fn deliver_own(mut c: Conn, mut db: Db) {
 }
 
 /// One command of a client, outside or inside a transaction.
-fn dispatch(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>, name: str, a: Vec<Vec<u8>>) -> Reply {
+priv fn dispatch(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>, name: str, a: Vec<Vec<u8>>) -> Reply {
     if name.ends_with("SUBSCRIBE") { return subscribe(mut c, mut db, name, a) }
     if name == "HELLO" { return try { hello(mut c, db, a)? } catch { CmdError { msg } => .Error(msg) } }
     if name == "AUTH" { return auth(mut c, db, a) }
@@ -246,7 +246,7 @@ fn dispatch(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>, name: str, 
     r
 }
 
-fn exec_multi(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>) -> Reply {
+priv fn exec_multi(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>) -> Reply {
     if c.watched.len() > 0 { expire_watched(c, mut db) }
     let bad = c.multi_bad
     let broken = db.broken.contains(c.fd)
@@ -271,7 +271,7 @@ fn exec_multi(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>) -> Reply 
 }
 
 /// Runs one request for one client, handling transactions and parking, which take `args` away.
-fn request(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>, mut args: Vec<Vec<u8>>) {
+priv fn request(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>, mut args: Vec<Vec<u8>>) {
     if args.len() == 0 { return }
     let name = upper(args[0])
     // A RESP2 subscriber can only talk about subscriptions: its replies and messages share the stream.
@@ -355,7 +355,7 @@ fn request(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>, mut args: Ve
 }
 
 /// Runs every complete request buffered for `c` until it blocks.
-fn pump(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>, mut args: Vec<Vec<u8>>, mut spare: Vec<Vec<u8>>) {
+priv fn pump(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>, mut args: Vec<Vec<u8>>, mut spare: Vec<Vec<u8>>) {
     let at: u64 = 0
     loop {
         if c.waiting || c.closing || c.ask.len() > 0 { break }
@@ -379,11 +379,11 @@ fn pump(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>, mut args: Vec<V
     c.inbox.consume(at)
 }
 
-fn readable_and_writable() -> std.sys.Interest {
+priv fn readable_and_writable() -> std.sys.Interest {
     std.sys.Interest.union(std.sys.Interest.of(.Readable), std.sys.Interest.of(.Writable))
 }
 
-fn watch(mut poll: std.sys.Poller, fd: i32, interest: std.sys.Interest) needs { std.sys.Poll, std.sys.Stdio } {
+priv fn watch(mut poll: std.sys.Poller, fd: i32, interest: std.sys.Interest) needs { std.sys.Poll, std.sys.Stdio } {
     try {
         std.sys.Poll.modify(mut poll, fd, std.sys.Token { raw: fd.to_u64() }, interest)?
     } catch {
@@ -395,13 +395,13 @@ fn watch(mut poll: std.sys.Poller, fd: i32, interest: std.sys.Interest) needs { 
     }
 }
 
-fn close_fd(fd: i32) needs { std.sys.Net } {
+priv fn close_fd(fd: i32) needs { std.sys.Net } {
     let f = std.os.from_raw(fd)
     std.sys.Net.close_quiet(move f)
 }
 
 /// Writes what it can; returns false when the connection must be closed.
-fn flush(mut c: Conn, fd: i32, mut poll: std.sys.Poller) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+priv fn flush(mut c: Conn, fd: i32, mut poll: std.sys.Poller) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
     loop {
         if c.sent >= c.outbox.len() { break }
         let f = std.os.from_raw(fd)
@@ -433,7 +433,7 @@ fn flush(mut c: Conn, fd: i32, mut poll: std.sys.Poller) -> bool needs { std.sys
 }
 
 /// One read onto the inbox; false when the peer is gone.
-fn fill(mut c: Conn, fd: i32) -> bool needs { std.sys.Net } {
+priv fn fill(mut c: Conn, fd: i32) -> bool needs { std.sys.Net } {
     let f = std.os.from_raw(fd)
     let alive = try {
         std.sys.Net.recv_upto(f, mut c.inbox, 65536)? > 0
@@ -444,7 +444,7 @@ fn fill(mut c: Conn, fd: i32) -> bool needs { std.sys.Net } {
     alive
 }
 
-fn Server.drop(mut s: Server, fd: i32, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+priv fn Server.drop(mut s: Server, fd: i32, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
     try { std.sys.Poll.deregister(mut poll, fd)? } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("rdboxdb: deregister failed") }
     if s.conns.index_of_opt(fd) is .Some(i) {
         let all = s.conns.values_view_mut()
@@ -457,10 +457,10 @@ fn Server.drop(mut s: Server, fd: i32, mut poll: std.sys.Poller) needs { std.sys
 }
 
 /// A client ID, which is never 0; 0 when it is not one.
-fn client_id(b: Vec<u8>) -> u64 { try { std.num.parse_u64(text(b))? } catch { std.Malformed { .. } | std.Overflow { .. } => 0 } }
+priv fn client_id(b: Vec<u8>) -> u64 { try { std.num.parse_u64(text(b))? } catch { std.Malformed { .. } | std.Overflow { .. } => 0 } }
 
 /// `CLIENT LIST|KILL|UNBLOCK` for the client on `fd`.
-fn Server.client(mut s: Server, fd: i32, a: Vec<Vec<u8>>, mut poll: std.sys.Poller) -> Reply needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+priv fn Server.client(mut s: Server, fd: i32, a: Vec<Vec<u8>>, mut poll: std.sys.Poller) -> Reply needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
     let sub = upper(a[1])
     if sub == "LIST" {
         let out = ""
@@ -527,7 +527,7 @@ fn Server.client(mut s: Server, fd: i32, a: Vec<Vec<u8>>, mut poll: std.sys.Poll
 }
 
 /// Continues a client's buffered input, answering the commands that need the server.
-fn Server.resume(mut s: Server, fd: i32, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+priv fn Server.resume(mut s: Server, fd: i32, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
     loop {
         if s.conns.index_of_opt(fd) is .Some(i) {
             let all = s.conns.values_view_mut()
@@ -547,7 +547,7 @@ fn Server.resume(mut s: Server, fd: i32, mut poll: std.sys.Poller) needs { std.s
 }
 
 /// Flushes one client after it was served, and records whether it is now parked.
-fn Server.settle(mut s: Server, fd: i32, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+priv fn Server.settle(mut s: Server, fd: i32, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
     if s.conns.index_of_opt(fd) is .Some(i) {
         let all = s.conns.values_view_mut()
         let alive = flush(mut all[i], fd, mut poll)
@@ -568,7 +568,7 @@ fn Server.settle(mut s: Server, fd: i32, mut poll: std.sys.Poller) needs { std.s
 }
 
 /// Writes queued pub/sub messages to their subscribers.
-fn Server.deliver(mut s: Server, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+priv fn Server.deliver(mut s: Server, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
     loop {
         if s.db.pubsub.out.len() == 0 { break }
         let batch = std.mem.take(mut s.db.pubsub.out)
@@ -585,7 +585,7 @@ fn Server.deliver(mut s: Server, mut poll: std.sys.Poller) needs { std.sys.Net, 
 }
 
 /// Retries one parked command; true when it got its answer.
-fn retry(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>) -> bool {
+priv fn retry(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>) -> bool {
     db.select(c.dbi)
     let r = run(mut db, mut scripts, upper(c.parked[0]), c.parked)
     if r is .Block(_) {
@@ -600,7 +600,7 @@ fn retry(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>) -> bool {
 }
 
 /// Serves parked clients until no write is left unseen.
-fn Server.wake(mut s: Server, expired: bool, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+priv fn Server.wake(mut s: Server, expired: bool, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
     let again = s.db.dirty || expired
     loop {
         if !again { break }
@@ -619,7 +619,7 @@ fn Server.wake(mut s: Server, expired: bool, mut poll: std.sys.Poller) needs { s
     }
 }
 
-fn Server.next_deadline(s: Server) -> Option<u64> {
+priv fn Server.next_deadline(s: Server) -> Option<u64> {
     let best: u64 = 0
     for fd in s.waiting {
         if s.conns.get_view(fd) is .Some(c) && c.deadline != 0 && (best == 0 || c.deadline < best) { best = c.deadline }
@@ -627,7 +627,7 @@ fn Server.next_deadline(s: Server) -> Option<u64> {
     if best == 0 { .None } else { .Some(best) }
 }
 
-fn accept_all(mut s: Server, listener: std.os.Fd, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+priv fn accept_all(mut s: Server, listener: std.os.Fd, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
     loop {
         let got = try {
             let conn = std.sys.Net.accept_nonblocking(listener)?
@@ -645,7 +645,7 @@ fn accept_all(mut s: Server, listener: std.os.Fd, mut poll: std.sys.Poller) need
     }
 }
 
-pub fn serve(port: u16, move password: Vec<u8>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn serve(port: u16, move password: Vec<u8>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let listener = std.sys.Net.listen(.v4(std.sys.Ipv4Addr.LOCALHOST, port), std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move listener)
     std.sys.Net.set_nonblocking(listener, true)?

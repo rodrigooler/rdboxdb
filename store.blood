@@ -26,48 +26,48 @@ pub enum Reply {
 }
 
 /// A command refused with a Redis error line.
-pub struct CmdError { msg: str }
+pub struct CmdError { pub msg: str }
 
 /// A function a library registered.
 pub struct FunctionInfo {
-    name: str
-    description: Option<str>
-    flags: Vec<str>
+    pub name: str
+    pub description: Option<str>
+    pub flags: Vec<str>
 }
 
-pub struct Library {
+priv struct Library {
     source: Vec<u8>
     functions: Vec<FunctionInfo>
 }
 
 /// The type of the value at a key.
 @derive(Copy, Eq)
-pub enum Kind { Missing, Str, List, Hash, Set, ZSet, Stream }
+priv enum Kind { Missing, Str, List, Hash, Set, ZSet, Stream }
 
-pub struct ZItem {
+priv struct ZItem {
     score: f64
     member: Vec<u8>
 }
 
 /// A stream entry's `ms-seq`.
 @derive(Copy, Eq, Ord)
-pub struct Id { ms: u64, seq: u64 }
+priv struct Id { ms: u64, seq: u64 }
 
-pub struct StreamEntry {
+priv struct StreamEntry {
     id: Id
     fields: Vec<Vec<u8>>
 }
 
 pub struct Stream {
-    entries: std.VecDeque<StreamEntry>
-    last: Id
+    pub entries: std.VecDeque<StreamEntry>
+    pub last: Id
     /// Entries ever added and the newest deleted ID, for `XINFO` and group lag.
-    added: u64
-    deleted: Id
+    pub added: u64
+    pub deleted: Id
 }
 
 /// An entry delivered to a consumer and not yet acknowledged.
-pub struct Pending {
+priv struct Pending {
     id: Id
     consumer: Vec<u8>
     at: u64
@@ -75,13 +75,13 @@ pub struct Pending {
 }
 
 @derive(Copy)
-pub struct Consumer {
+priv struct Consumer {
     seen: u64
     /// Last successful read or claim; `None` until the first.
     active: Option<u64>
 }
 
-pub struct Group {
+priv struct Group {
     last: Id
     /// Entries read so far; -1 once it cannot be known.
     read: i64
@@ -92,23 +92,23 @@ pub struct Group {
 
 /// The keyspace of a database that is not selected.
 pub struct Space {
-    kinds: Map<Vec<u8>, Kind>
-    strs: Dict
-    lists: Map<Vec<u8>, Rope>
-    hashes: Map<Vec<u8>, Dict>
-    sets: Map<Vec<u8>, Dict>
-    zsets: Map<Vec<u8>, ZSet>
-    streams: Map<Vec<u8>, Stream>
-    expires: Map<Vec<u8>, u64>
-    hexp: Map<Vec<u8>, Map<Vec<u8>, u64>>
-    groups: Map<Vec<u8>, Map<Vec<u8>, Group>>
+    pub kinds: Map<Vec<u8>, Kind>
+    pub strs: Dict
+    pub lists: Map<Vec<u8>, Rope>
+    pub hashes: Map<Vec<u8>, Dict>
+    pub sets: Map<Vec<u8>, Dict>
+    pub zsets: Map<Vec<u8>, ZSet>
+    pub streams: Map<Vec<u8>, Stream>
+    pub expires: Map<Vec<u8>, u64>
+    pub hexp: Map<Vec<u8>, Map<Vec<u8>, u64>>
+    pub groups: Map<Vec<u8>, Map<Vec<u8>, Group>>
 }
 
 pub fn Space.new() -> Space {
     Space { kinds: Map.new(), strs: Dict.new(), lists: Map.new(), hashes: Map.new(), sets: Map.new(), zsets: Map.new(), streams: Map.new(), expires: Map.new(), hexp: Map.new(), groups: Map.new() }
 }
 
-pub enum Value {
+priv enum Value {
     Str(Vec<u8>)
     List(Rope)
     /// The fields and the expiry times of those that have one.
@@ -119,7 +119,7 @@ pub enum Value {
 }
 
 /// Everything stored at one key, for `RENAME`, `COPY`, `MOVE` and `DUMP`.
-pub struct Item {
+priv struct Item {
     value: Value
     expires: Option<u64>
 }
@@ -129,42 +129,42 @@ pub fn Stream.new() -> Stream {
     Stream { entries: std.VecDeque.new(), last: zero, added: 0, deleted: zero }
 }
 
-pub const DATABASES: u64 = 16
+priv const DATABASES: u64 = 16
 
 /// One map per value type, because a `match` binding cannot be changed in place; `kinds` says which one owns
 /// a key, except for strings, which are only in `strs` so their keys are stored once.
 // shortcut: unseeded maps, fine for a local test server that only trusted clients reach.
 pub struct Db {
-    kinds: Map<Vec<u8>, Kind>
-    strs: Dict
-    lists: Map<Vec<u8>, Rope>
-    hashes: Map<Vec<u8>, Dict>
-    sets: Map<Vec<u8>, Dict>
-    zsets: Map<Vec<u8>, ZSet>
-    streams: Map<Vec<u8>, Stream>
+    pub kinds: Map<Vec<u8>, Kind>
+    pub strs: Dict
+    pub lists: Map<Vec<u8>, Rope>
+    pub hashes: Map<Vec<u8>, Dict>
+    pub sets: Map<Vec<u8>, Dict>
+    pub zsets: Map<Vec<u8>, ZSet>
+    pub streams: Map<Vec<u8>, Stream>
     /// Wall-clock milliseconds at which a key dies.
-    expires: Map<Vec<u8>, u64>
-    now_ms: u64
+    pub expires: Map<Vec<u8>, u64>
+    pub now_ms: u64
     /// Set by any write, so blocked clients are retried.
-    dirty: bool
+    pub dirty: bool
     /// Field expiry times of the hashes that have any.
-    hexp: Map<Vec<u8>, Map<Vec<u8>, u64>>
+    pub hexp: Map<Vec<u8>, Map<Vec<u8>, u64>>
     /// Consumer groups of every stream.
-    groups: Map<Vec<u8>, Map<Vec<u8>, Group>>
-    pubsub: PubSub
-    index: u64
-    spaces: Map<u64, Space>
+    pub groups: Map<Vec<u8>, Map<Vec<u8>, Group>>
+    pub pubsub: PubSub
+    pub index: u64
+    pub spaces: Map<u64, Space>
     /// `"$db:" + key` to the clients watching it, and the clients whose watch broke.
-    watchers: Map<Vec<u8>, Set<i32>>
-    broken: Set<i32>
+    pub watchers: Map<Vec<u8>, Set<i32>>
+    pub broken: Set<i32>
     /// Empty means no `AUTH` is needed.
-    password: Vec<u8>
+    pub password: Vec<u8>
     /// `FUNCTION LOAD`ed libraries by name; they survive `FLUSHALL`.
-    libraries: Map<str, Library>
-    arity: Map<str, i64>
-    seed: u64
+    pub libraries: Map<str, Library>
+    pub arity: Map<str, i64>
+    pub seed: u64
     /// Set by `SHUTDOWN`.
-    stop: bool
+    pub stop: bool
 }
 
 pub fn Db.new() -> Db {
@@ -183,7 +183,7 @@ pub fn Db.remove_key(mut db: Db, key: Vec<u8>) -> bool {
 }
 
 /// `remove_key` for a key that is not a string.
-fn Db.remove_other(mut db: Db, key: Vec<u8>) -> bool {
+priv fn Db.remove_other(mut db: Db, key: Vec<u8>) -> bool {
     if db.kinds.remove(key) is .Some(kind) {
         match kind {
             .List => { let _ = db.lists.remove(key) }
@@ -219,7 +219,7 @@ pub fn Db.kind(mut db: Db, key: Vec<u8>) -> Kind {
 }
 
 /// The type at `key`, expired or not.
-fn Db.stored_kind(db: Db, key: Vec<u8>) -> Kind {
+priv fn Db.stored_kind(db: Db, key: Vec<u8>) -> Kind {
     db.kinds.lookup(key) ?? (if db.strs.contains(key) { .Str } else { .Missing })
 }
 
@@ -242,7 +242,7 @@ pub fn Db.touch(mut db: Db, key: Vec<u8>) {
 }
 
 /// Drops the hash fields whose time has passed, and the hash once empty.
-fn Db.purge_fields(mut db: Db, key: Vec<u8>) {
+priv fn Db.purge_fields(mut db: Db, key: Vec<u8>) {
     let dead: Vec<Vec<u8>> = []
     if db.hexp.get_view(key) is .Some(times) {
         let names = times.keys_view()
@@ -353,7 +353,7 @@ pub fn Db.expect(mut db: Db, key: Vec<u8>, want: Kind) -> bool fails { CmdError 
     kind != .Missing
 }
 
-pub fn wrong_type() -> CmdError { CmdError { msg: "WRONGTYPE Operation against a key holding the wrong kind of value" } }
+priv fn wrong_type() -> CmdError { CmdError { msg: "WRONGTYPE Operation against a key holding the wrong kind of value" } }
 
 /// Creates the container at `key` when missing and returns its slot in that type's map.
 pub fn Db.open(mut db: Db, key: Vec<u8>, want: Kind) -> u64 fails { CmdError } requires want != .Missing && want != .Str {

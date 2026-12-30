@@ -1,14 +1,14 @@
 namespace rdbx.lua
 
 /// `cmsgpack`: what `msgpack` produces and BullMQ passes to its scripts.
-struct Pack {
+priv struct Pack {
     src: Vec<u8>
     at: u64
 }
 
-fn short() -> LuaError { err("Missing bytes in input.") }
+priv fn short() -> LuaError { err("Missing bytes in input.") }
 
-fn take(mut p: Pack, n: u64) -> u64 fails { LuaError } {
+priv fn take(mut p: Pack, n: u64) -> u64 fails { LuaError } {
     if p.at + n > p.src.len() { fail short() }
     let v = loop (i: u64 = 0, v: u64 = 0) {
         if i >= n { break v }
@@ -18,14 +18,14 @@ fn take(mut p: Pack, n: u64) -> u64 fails { LuaError } {
     v
 }
 
-fn raw(mut p: Pack, n: u64) -> Vec<u8> fails { LuaError } {
+priv fn raw(mut p: Pack, n: u64) -> Vec<u8> fails { LuaError } {
     if p.at + n > p.src.len() { fail short() }
     let out = p.src.view_of()[p.at..p.at + n].to_vec()
     p.at += n
     out
 }
 
-fn array(mut vm: Vm, mut p: Pack, n: u64, depth: u64) -> V fails { LuaError } {
+priv fn array(mut vm: Vm, mut p: Pack, n: u64, depth: u64) -> V fails { LuaError } {
     let t = vm.new_table()
     for i in 0..n {
         let item = unpack_value(mut vm, mut p, depth + 1)?
@@ -34,7 +34,7 @@ fn array(mut vm: Vm, mut p: Pack, n: u64, depth: u64) -> V fails { LuaError } {
     .Table(t)
 }
 
-fn map_value(mut vm: Vm, mut p: Pack, n: u64, depth: u64) -> V fails { LuaError } {
+priv fn map_value(mut vm: Vm, mut p: Pack, n: u64, depth: u64) -> V fails { LuaError } {
     let t = vm.new_table()
     for _ in 0..n {
         let key = unpack_value(mut vm, mut p, depth + 1)?
@@ -44,7 +44,7 @@ fn map_value(mut vm: Vm, mut p: Pack, n: u64, depth: u64) -> V fails { LuaError 
     .Table(t)
 }
 
-fn unpack_value(mut vm: Vm, mut p: Pack, depth: u64) -> V fails { LuaError } {
+priv fn unpack_value(mut vm: Vm, mut p: Pack, depth: u64) -> V fails { LuaError } {
     if depth > 100 { fail err("too many nested values") }
     let c = take(mut p, 1)?
     if c < 128 { return .Num(c.to_f64()) }
@@ -104,19 +104,19 @@ fn unpack_value(mut vm: Vm, mut p: Pack, depth: u64) -> V fails { LuaError } {
     }
 }
 
-pub fn msgpack_unpack(mut vm: Vm, move src: Vec<u8>) -> Vec<V> fails { LuaError } {
+priv fn msgpack_unpack(mut vm: Vm, move src: Vec<u8>) -> Vec<V> fails { LuaError } {
     let p = Pack { src, at: 0 }
     let out: Vec<V> = []
     while p.at < p.src.len() { out.push(unpack_value(mut vm, mut p, 0)?) }
     out
 }
 
-fn big_endian(mut out: Vec<u8>, lead: u8, v: u64, n: u64) {
+priv fn big_endian(mut out: Vec<u8>, lead: u8, v: u64, n: u64) {
     out.push(lead)
     for i in 0..n { out.push(((v >> (8 * (n - 1 - i))) & 255).to_u8()) }
 }
 
-fn pack_int(mut out: Vec<u8>, n: i64) {
+priv fn pack_int(mut out: Vec<u8>, n: i64) {
     if n >= 0 {
         let v = n.to_u64()
         if v < 128 { out.push(v.to_u8()) }
@@ -134,13 +134,13 @@ fn pack_int(mut out: Vec<u8>, n: i64) {
     }
 }
 
-fn header(mut out: Vec<u8>, n: u64, fix: u64, wide: u8) {
+priv fn header(mut out: Vec<u8>, n: u64, fix: u64, wide: u8) {
     if n < 16 { out.push((fix + n).to_u8()) }
     else if n < 65536 { big_endian(mut out, wide, n, 2) }
     else { big_endian(mut out, wide + 1, n, 4) }
 }
 
-pub fn msgpack_pack(vm: Vm, v: V, mut out: Vec<u8>, depth: u64) fails { LuaError } {
+priv fn msgpack_pack(vm: Vm, v: V, mut out: Vec<u8>, depth: u64) fails { LuaError } {
     match v {
         .Nil | .Null | .Func(_) | .Native(_) => out.push(192),
         .Bool(b) => out.push(if b { 195 } else { 194 }),

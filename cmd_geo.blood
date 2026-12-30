@@ -1,17 +1,17 @@
 namespace rdbx
 
 // Geo sets are sorted sets scored by a 52-bit geohash, computed as Redis does.
-const LON_MAX: f64 = 180.0
-const LAT_MAX: f64 = 85.05112878
-const EARTH: f64 = 6372797.560856
-const CELLS: f64 = 67_108_864.0
+priv const LON_MAX: f64 = 180.0
+priv const LAT_MAX: f64 = 85.05112878
+priv const EARTH: f64 = 6372797.560856
+priv const CELLS: f64 = 67_108_864.0
 
 @derive(Copy)
-struct Point { lon: f64, lat: f64 }
+priv struct Point { lon: f64, lat: f64 }
 
-struct Hit { member: Vec<u8>, dist: f64, score: f64, at: Point }
+priv struct Hit { member: Vec<u8>, dist: f64, score: f64, at: Point }
 
-struct Search {
+priv struct Search {
     center: Option<Point>
     radius: f64
     width: f64
@@ -28,42 +28,42 @@ struct Search {
     store_dist: bool
 }
 
-fn spread(x: u64) -> u64 {
+priv fn spread(x: u64) -> u64 {
     let out: u64 = 0
     for i in 0..26 { out |= ((x >> i) & 1) << (2 * i) }
     out
 }
 
-fn squash(x: u64) -> u64 {
+priv fn squash(x: u64) -> u64 {
     let out: u64 = 0
     for i in 0..26 { out |= ((x >> (2 * i)) & 1) << i }
     out
 }
 
-fn cell(x: f64, lo: f64, hi: f64) -> u64 {
+priv fn cell(x: f64, lo: f64, hi: f64) -> u64 {
     std.num.min(std.f64.floor((x - lo) / (hi - lo) * CELLS).to_u64(), 67_108_863)
 }
 
-fn geo_encode(p: Point, lat_max: f64) -> u64 {
+priv fn geo_encode(p: Point, lat_max: f64) -> u64 {
     spread(cell(p.lat, -lat_max, lat_max)) | (spread(cell(p.lon, -LON_MAX, LON_MAX)) << 1)
 }
 
-fn middle(i: u64, max: f64) -> f64 {
+priv fn middle(i: u64, max: f64) -> f64 {
     let lo = -max + (i.to_f64() / CELLS) * (max * 2.0)
     let hi = -max + ((i.to_f64() + 1.0) / CELLS) * (max * 2.0)
     std.f64.max(-max, std.f64.min(max, (lo + hi) / 2.0))
 }
 
-fn decode(score: f64) -> Point {
+priv fn decode(score: f64) -> Point {
     let bits = std.f64.floor(score).to_u64()
     Point { lat: middle(squash(bits), LAT_MAX), lon: middle(squash(bits >> 1), LON_MAX) }
 }
 
-fn rad(x: f64) -> f64 { x * (std.f64.PI / 180.0) }
+priv fn rad(x: f64) -> f64 { x * (std.f64.PI / 180.0) }
 
-fn lat_distance(a: f64, b: f64) -> f64 { EARTH * std.f64.abs(rad(b) - rad(a)) }
+priv fn lat_distance(a: f64, b: f64) -> f64 { EARTH * std.f64.abs(rad(b) - rad(a)) }
 
-fn distance(a: Point, b: Point) -> f64 {
+priv fn distance(a: Point, b: Point) -> f64 {
     let v = std.f64.sin((rad(b.lon) - rad(a.lon)) / 2.0)
     if v == 0.0 { return lat_distance(a.lat, b.lat) }
     let u = std.f64.sin((rad(b.lat) - rad(a.lat)) / 2.0)
@@ -71,13 +71,13 @@ fn distance(a: Point, b: Point) -> f64 {
     2.0 * EARTH * std.f64.asin(std.f64.sqrt(h))
 }
 
-fn four(x: f64) -> Reply {
+priv fn four(x: f64) -> Reply {
     let n = std.f64.round(x * 10000.0).to_u64()
     let frac = "${n % 10000 + 10000}"
     word("${n / 10000}.${frac[1..5]}")
 }
 
-fn unit_of(b: [u8]) -> f64 fails { CmdError } {
+priv fn unit_of(b: [u8]) -> f64 fails { CmdError } {
     match upper(b) {
         "M" => 1.0,
         "KM" => 1000.0,
@@ -87,17 +87,17 @@ fn unit_of(b: [u8]) -> f64 fails { CmdError } {
     }
 }
 
-fn measure(b: [u8], what: str) -> f64 fails { CmdError } {
+priv fn measure(b: [u8], what: str) -> f64 fails { CmdError } {
     try { float(b)? } catch { CmdError { .. } => fail CmdError { msg: "ERR need numeric $what" } }
 }
 
-fn radius(b: [u8]) -> f64 fails { CmdError } {
+priv fn radius(b: [u8]) -> f64 fails { CmdError } {
     let r = measure(b, "radius")?
     if r < 0.0 { fail CmdError { msg: "ERR radius cannot be negative" } }
     r
 }
 
-fn point(lon: [u8], lat: [u8]) -> Point fails { CmdError } {
+priv fn point(lon: [u8], lat: [u8]) -> Point fails { CmdError } {
     let p = Point { lon: float(lon)?, lat: float(lat)? }
     if !(p.lon >= -LON_MAX && p.lon <= LON_MAX && p.lat >= -LAT_MAX && p.lat <= LAT_MAX) {
         fail CmdError { msg: "ERR invalid longitude,latitude pair ${six(p.lon)},${six(p.lat)}" }
@@ -105,22 +105,22 @@ fn point(lon: [u8], lat: [u8]) -> Point fails { CmdError } {
     p
 }
 
-fn six(x: f64) -> str {
+priv fn six(x: f64) -> str {
     let n = std.f64.round(std.f64.abs(x) * 1000000.0).to_u64()
     let frac = "${n % 1000000 + 1000000}"
     let sign = if x < 0.0 { "-" } else { "" }
     "$sign${n / 1000000}.${frac[1..7]}"
 }
 
-fn member_point(mut db: Db, key: Vec<u8>, member: Vec<u8>) -> Option<Point> fails { CmdError } {
+priv fn member_point(mut db: Db, key: Vec<u8>, member: Vec<u8>) -> Option<Point> fails { CmdError } {
     if z_score(mut db, key, member)? is .Some(s) { .Some(decode(s)) } else { .None }
 }
 
-fn coords(p: Point) -> Reply {
+priv fn coords(p: Point) -> Reply {
     .Array([.Double(p.lon), .Double(p.lat)])
 }
 
-fn geo_add(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn geo_add(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let zadd: Vec<Vec<u8>> = [bytes("ZADD"), a[1].clone()]
     let first = loop (i: u64 = 2) {
         if i >= a.len() { break i }
@@ -143,7 +143,7 @@ fn geo_add(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
 }
 
 /// Parses the options of `GEOSEARCH`, `GEOSEARCHSTORE` and `GEORADIUS` from `at` on.
-fn options(mut db: Db, key: Vec<u8>, a: Vec<Vec<u8>>, at: u64, mut s: Search, name: str) fails { CmdError } {
+priv fn options(mut db: Db, key: Vec<u8>, a: Vec<Vec<u8>>, at: u64, mut s: Search, name: str) fails { CmdError } {
     let search = name == "GEOSEARCH" || name == "GEOSEARCHSTORE"
     let storing = name == "GEORADIUS" || name == "GEORADIUSBYMEMBER"
     let froms: u64 = 0
@@ -217,7 +217,7 @@ fn options(mut db: Db, key: Vec<u8>, a: Vec<Vec<u8>>, at: u64, mut s: Search, na
     }
 }
 
-fn hits(mut db: Db, key: Vec<u8>, s: Search) -> Vec<Hit> fails { CmdError } {
+priv fn hits(mut db: Db, key: Vec<u8>, s: Search) -> Vec<Hit> fails { CmdError } {
     let found: Vec<Hit> = []
     let n = z_len(mut db, key)?
     if s.center is .Some(c) {
@@ -246,7 +246,7 @@ fn hits(mut db: Db, key: Vec<u8>, s: Search) -> Vec<Hit> fails { CmdError } {
     found
 }
 
-fn answer(mut db: Db, key: Vec<u8>, s: Search, dest: Option<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn answer(mut db: Db, key: Vec<u8>, s: Search, dest: Option<Vec<u8>>) -> Reply fails { CmdError } {
     let found = hits(mut db, key, s)?
     if dest is .Some(to) {
         let items: Vec<ZItem> = []
@@ -267,11 +267,11 @@ fn answer(mut db: Db, key: Vec<u8>, s: Search, dest: Option<Vec<u8>>) -> Reply f
     .Array(out)
 }
 
-fn blank() -> Search {
+priv fn blank() -> Search {
     Search { center: .None, radius: 0.0, width: 0.0, height: 0.0, unit: 1.0, by_box: false, order: 0, count: 0, any: false, coord: false, dist: false, hash: false, store: .None, store_dist: false }
 }
 
-pub fn geo_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn geo_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     need(a, 2)?
     let key = a[1]
     match name {

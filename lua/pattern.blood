@@ -161,7 +161,7 @@ priv fn match_here(mut vm: Vm, s: [u8], from: u64, p: [u8], at: u64, mut caps: V
     }
 }
 
-pub struct Match {
+priv struct Match {
     from: u64
     to: u64
     captures: Vec<V>

@@ -13,22 +13,22 @@ pub fn concat(a: [u8], b: [u8]) -> Vec<u8> {
     out
 }
 
-pub fn not_int() -> CmdError { CmdError { msg: "ERR value is not an integer or out of range" } }
+priv fn not_int() -> CmdError { CmdError { msg: "ERR value is not an integer or out of range" } }
 
-pub fn syntax() -> CmdError { CmdError { msg: "ERR syntax error" } }
+priv fn syntax() -> CmdError { CmdError { msg: "ERR syntax error" } }
 
-pub fn int(b: [u8]) -> i64 fails { CmdError } {
+priv fn int(b: [u8]) -> i64 fails { CmdError } {
     try { std.num.parse_i64_bytes(b)? } catch { std.Malformed { .. } | std.Overflow { .. } => fail not_int() }
 }
 
 /// An integer the command may negate, so the lowest one is refused.
-pub fn signed_count(b: [u8]) -> i64 fails { CmdError } {
+priv fn signed_count(b: [u8]) -> i64 fails { CmdError } {
     let n = int(b)?
     if n == std.i64.MIN { fail CmdError { msg: "ERR value is out of range, value must between -9223372036854775807 and 9223372036854775807" } }
     n
 }
 
-pub fn float(b: [u8]) -> f64 fails { CmdError } {
+priv fn float(b: [u8]) -> f64 fails { CmdError } {
     let bad = CmdError { msg: "ERR value is not a valid float" }
     let x = try { std.num.parse_f64_bytes(b)? } catch { std.Malformed { .. } => fail bad }
     // Only a spelled-out `inf` may be infinite, not `1e400`.
@@ -37,14 +37,14 @@ pub fn float(b: [u8]) -> f64 fails { CmdError } {
 }
 
 /// The time `n` units of `unit` ms after `from`, which is 0 for an absolute time.
-pub fn time_after(n: i64, unit: i64, from: u64, name: str) -> i64 fails { CmdError } {
+priv fn time_after(n: i64, unit: i64, from: u64, name: str) -> i64 fails { CmdError } {
     try { n.checked_mul(unit)?.checked_add(from.to_i64())? } catch { std.Overflow { .. } => fail bad_expire(name) }
 }
 
-pub fn bad_expire(name: str) -> CmdError { CmdError { msg: "ERR invalid expire time in '$name' command" } }
+priv fn bad_expire(name: str) -> CmdError { CmdError { msg: "ERR invalid expire time in '$name' command" } }
 
 /// The death time an `EX|PX|EXAT|PXAT n` option asks for; any other option is a syntax error.
-pub fn death_time(opt: str, b: [u8], now: u64, name: str) -> u64 fails { CmdError } {
+priv fn death_time(opt: str, b: [u8], now: u64, name: str) -> u64 fails { CmdError } {
     let unit: i64 = match opt {
         "EX" | "EXAT" => 1000,
         "PX" | "PXAT" => 1,
@@ -78,25 +78,25 @@ pub fn number14(x: f64) -> str {
     number(std.f64.copysign((scaled.0 + 0.5).to_i64().to_f64() / scaled.1, x))
 }
 
-pub fn bulk(b: [u8]) -> Reply { .Bulk(b.to_vec()) }
+priv fn bulk(b: [u8]) -> Reply { .Bulk(b.to_vec()) }
 
-pub fn value_reply(move v: Option<Vec<u8>>) -> Reply { if move v is .Some(b) { .Bulk(move b) } else { .Nil } }
+priv fn value_reply(move v: Option<Vec<u8>>) -> Reply { if move v is .Some(b) { .Bulk(move b) } else { .Nil } }
 
 /// A bulk string of our own.
-pub fn word(s: str) -> Reply { .Bulk(bytes(s)) }
+priv fn word(s: str) -> Reply { .Bulk(bytes(s)) }
 
-pub fn bulk_list(move items: Vec<Vec<u8>>) -> Vec<Reply> {
+priv fn bulk_list(move items: Vec<Vec<u8>>) -> Vec<Reply> {
     let out: Vec<Reply> = Vec.with_capacity(items.len())
     for it in move items { out.push(.Bulk(move it)) }
     out
 }
 
-pub fn bulks(move items: Vec<Vec<u8>>) -> Reply { .Array(bulk_list(move items)) }
+priv fn bulks(move items: Vec<Vec<u8>>) -> Reply { .Array(bulk_list(move items)) }
 
-pub fn ok() -> Reply { .Status("OK") }
+priv fn ok() -> Reply { .Status("OK") }
 
 /// Where the pattern item at `p[i]` ends, when it matches `c`.
-fn glob_item(p: [u8], i: u64, c: u8) -> Option<u64> {
+priv fn glob_item(p: [u8], i: u64, c: u8) -> Option<u64> {
     if p[i] == '?' { return .Some(i + 1) }
     if p[i] != '[' {
         let at = if p[i] == '\\' && i + 1 < p.len() { i + 1 } else { i }
@@ -117,7 +117,7 @@ fn glob_item(p: [u8], i: u64, c: u8) -> Option<u64> {
 }
 
 /// Redis `KEYS`/`SCAN MATCH` globbing. Only the last `*` seen is ever tried again, so the cost is at most `p * s`.
-pub fn glob(p: [u8], s: [u8]) -> bool {
+priv fn glob(p: [u8], s: [u8]) -> bool {
     let i: u64 = 0
     let j: u64 = 0
     // Where to go on after the last `*`: in the pattern, and in `s` if it takes one byte more.

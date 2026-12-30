@@ -1,33 +1,33 @@
 namespace rdbx
 
-fn no_key_for_group() -> CmdError { CmdError { msg: "ERR The XGROUP subcommand requires the key to exist. Note that for CREATE you may want to use the MKSTREAM option to create an empty stream automatically." } }
+priv fn no_key_for_group() -> CmdError { CmdError { msg: "ERR The XGROUP subcommand requires the key to exist. Note that for CREATE you may want to use the MKSTREAM option to create an empty stream automatically." } }
 
-fn no_group(key: Vec<u8>, group: Vec<u8>) -> CmdError { CmdError { msg: "NOGROUP No such key '${text(key)}' or consumer group '${text(group)}'" } }
+priv fn no_group(key: Vec<u8>, group: Vec<u8>) -> CmdError { CmdError { msg: "NOGROUP No such key '${text(key)}' or consumer group '${text(group)}'" } }
 
 /// Where a stream and one of its groups are, so that both can be used in place.
 @derive(Copy)
-struct GroupSlot { stream: u64, groups: u64, group: u64 }
+priv struct GroupSlot { stream: u64, groups: u64, group: u64 }
 
-fn group_slot(mut db: Db, key: Vec<u8>, name: Vec<u8>) -> GroupSlot fails { CmdError } {
+priv fn group_slot(mut db: Db, key: Vec<u8>, name: Vec<u8>) -> GroupSlot fails { CmdError } {
     if db.expect(key, .Stream)? && db.streams.index_of_opt(key) is .Some(stream) && db.groups.index_of_opt(key) is .Some(groups) {
         if db.groups.values_view()[groups].index_of_opt(name) is .Some(group) { return GroupSlot { stream, groups, group } }
     }
     fail no_group(key, name)
 }
 
-fn no_key() -> CmdError { CmdError { msg: "ERR no such key" } }
+priv fn no_key() -> CmdError { CmdError { msg: "ERR no such key" } }
 
-fn entry_at(s: Stream, id: Id) -> Option<Reply> {
+priv fn entry_at(s: Stream, id: Id) -> Option<Reply> {
     if s.entries.get(before(s, id, false)) is .Some(e) && e.id == id { .Some(entry_reply(e)) } else { .None }
 }
 
-fn first_id(s: Stream) -> Id { if s.entries.front() is .Some(e) { e.id } else { FIRST_ID } }
+priv fn first_id(s: Stream) -> Id { if s.entries.front() is .Some(e) { e.id } else { FIRST_ID } }
 
 /// Whether an entry at or after `id` was deleted, which breaks entry counting.
-fn holes(s: Stream, id: Id) -> bool { s.entries.len() > 0 && s.deleted != FIRST_ID && id <= s.deleted }
+priv fn holes(s: Stream, id: Id) -> bool { s.entries.len() > 0 && s.deleted != FIRST_ID && id <= s.deleted }
 
 /// How many entries were ever added up to `id`, or -1 when that cannot be told.
-fn estimate(s: Stream, id: Id) -> i64 {
+priv fn estimate(s: Stream, id: Id) -> i64 {
     let added = s.added.to_i64()
     if s.added == 0 { return 0 }
     if id == s.last || (s.entries.len() == 0 && id < s.last) { return added }
@@ -40,7 +40,7 @@ fn estimate(s: Stream, id: Id) -> i64 {
     -1
 }
 
-fn lag(s: Stream, g: Group) -> Reply {
+priv fn lag(s: Stream, g: Group) -> Reply {
     if s.added == 0 { return .Int(0) }
     if g.read >= 0 && !holes(s, g.last) { return .Int(s.added.to_i64().saturating_sub(g.read)) }
     let read = estimate(s, g.last)
@@ -48,7 +48,7 @@ fn lag(s: Stream, g: Group) -> Reply {
 }
 
 /// The position of `id` in the pending list, ordered by ID, and whether it is there.
-fn pel_at(pel: Vec<Pending>, id: Id) -> (u64, bool) {
+priv fn pel_at(pel: Vec<Pending>, id: Id) -> (u64, bool) {
     loop (lo: u64 = 0, hi: u64 = pel.len()) {
         if lo >= hi { break (lo, lo < pel.len() && pel[lo].id == id) }
         let mid = (lo + hi) / 2
@@ -58,48 +58,48 @@ fn pel_at(pel: Vec<Pending>, id: Id) -> (u64, bool) {
 }
 
 /// Puts `p` in its place, over an entry with the same ID.
-fn pel_put(mut pel: Vec<Pending>, move p: Pending) {
+priv fn pel_put(mut pel: Vec<Pending>, move p: Pending) {
     let at = pel_at(pel, p.id)
     if at.1 { pel[at.0] = move p } else { pel.insert(at.0, move p) catch { std.NotFound { .. } => assert(false) } }
 }
 
 /// Takes `id` off the pending list; false when it is not there.
-fn pel_remove(mut pel: Vec<Pending>, id: Id) -> bool {
+priv fn pel_remove(mut pel: Vec<Pending>, id: Id) -> bool {
     let at = pel_at(pel, id)
     at.1 && pel.try_remove(at.0).is_some()
 }
 
-fn pending_of(g: Group, consumer: Vec<u8>) -> u64 {
+priv fn pending_of(g: Group, consumer: Vec<u8>) -> u64 {
     let n: u64 = 0
     for p in g.pel { if p.consumer == consumer { n += 1 } }
     n
 }
 
-fn sorted_names(names: [Vec<u8>]) -> Vec<Vec<u8>> {
+priv fn sorted_names(names: [Vec<u8>]) -> Vec<Vec<u8>> {
     let out = names.to_vec()
     out.sort()
     out
 }
 
 /// Records that `name` spoke, creating it on first use; `active` when it got entries.
-fn saw(mut g: Group, name: Vec<u8>, now: u64, active: bool) {
+priv fn saw(mut g: Group, name: Vec<u8>, now: u64, active: bool) {
     let old = g.consumers.lookup(name)
     let before: Option<u64> = if old is .Some(c) { c.active } else { .None }
     g.consumers.insert(name.clone(), Consumer { seen: now, active: if active { .Some(now) } else { before } })
 }
 
-fn id_of(mut db: Db, key: Vec<u8>, spec: Vec<u8>) -> Id fails { CmdError } {
+priv fn id_of(mut db: Db, key: Vec<u8>, spec: Vec<u8>) -> Id fails { CmdError } {
     if spec.len() == 1 && spec[0] == '$' { return stream_last(mut db, key)? }
     parse_id(spec, 0)?
 }
 
-fn entries_read(a: Vec<Vec<u8>>, at: u64) -> i64 fails { CmdError } {
+priv fn entries_read(a: Vec<Vec<u8>>, at: u64) -> i64 fails { CmdError } {
     let n = int(a[at])?
     if n < -1 { fail CmdError { msg: "ERR value for ENTRIESREAD must be positive or -1" } }
     n
 }
 
-fn group_command(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn group_command(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let sub = upper(a[1])
     let known = sub == "CREATE" || sub == "SETID" || sub == "DESTROY" || sub == "CREATECONSUMER" || sub == "DELCONSUMER"
     if !known { fail CmdError { msg: "ERR unknown subcommand '${text(a[1])}'. Try XGROUP HELP." } }
@@ -160,7 +160,7 @@ fn group_command(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
 }
 
 /// New entries for `consumer`, or its own pending ones after `since`.
-fn deliver(mut g: Group, s: Stream, consumer: Vec<u8>, since: Option<Id>, count: u64, noack: bool, now: u64) -> Vec<Reply> {
+priv fn deliver(mut g: Group, s: Stream, consumer: Vec<u8>, since: Option<Id>, count: u64, noack: bool, now: u64) -> Vec<Reply> {
     let out: Vec<Reply> = []
     if since is .Some(from) {
         for i in pel_at(g.pel, from).0..g.pel.len() {
@@ -190,7 +190,7 @@ fn deliver(mut g: Group, s: Stream, consumer: Vec<u8>, since: Option<Id>, count:
     out
 }
 
-fn read_group(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn read_group(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     if upper(a[1]) != "GROUP" { fail syntax() }
     let name = a[2]
     let consumer = a[3]
@@ -247,7 +247,7 @@ fn read_group(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     if block is .Some(ms) { .Block(ms) } else { .NilArray }
 }
 
-fn ack(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn ack(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let ids: Vec<Id> = []
     for i in 3..a.len() { ids.push(parse_id(a[i], 0)?) }
     if !db.expect(a[1], .Stream)? { return .Int(0) }
@@ -259,12 +259,12 @@ fn ack(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     .Int(n)
 }
 
-fn pending(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn pending(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let at = group_slot(mut db, a[1], a[2])?
     pending_reply(db.groups.values_view()[at.groups].values_view()[at.group], a, db.now_ms)?
 }
 
-fn pending_reply(g: Group, a: Vec<Vec<u8>>, now: u64) -> Reply fails { CmdError } {
+priv fn pending_reply(g: Group, a: Vec<Vec<u8>>, now: u64) -> Reply fails { CmdError } {
     if a.len() == 3 {
         if g.pel.len() == 0 { return .Array([.Int(0), .Nil, .Nil, .NilArray]) }
         let consumers: Vec<Reply> = []
@@ -297,7 +297,7 @@ fn pending_reply(g: Group, a: Vec<Vec<u8>>, now: u64) -> Reply fails { CmdError 
 }
 
 @derive(Copy)
-struct Claim {
+priv struct Claim {
     min_idle: u64
     justid: bool
     force: bool
@@ -306,7 +306,7 @@ struct Claim {
 }
 
 /// Moves one pending entry to `consumer`; `None` when it is not claimable.
-fn claim_one(mut g: Group, s: Stream, id: Id, consumer: Vec<u8>, c: Claim, now: u64) -> Option<Reply> {
+priv fn claim_one(mut g: Group, s: Stream, id: Id, consumer: Vec<u8>, c: Claim, now: u64) -> Option<Reply> {
     let .Some(entry) = entry_at(s, id) else {
         let _ = pel_remove(mut g.pel, id)
         return .None
@@ -325,12 +325,12 @@ fn claim_one(mut g: Group, s: Stream, id: Id, consumer: Vec<u8>, c: Claim, now: 
     if c.justid { .Some(.Bulk(id_text(id))) } else { .Some(entry) }
 }
 
-fn min_idle(b: Vec<u8>, name: str) -> u64 fails { CmdError } {
+priv fn min_idle(b: Vec<u8>, name: str) -> u64 fails { CmdError } {
     let n = try { std.num.parse_i64(text(b))? } catch { std.Malformed { .. } | std.Overflow { .. } => fail CmdError { msg: "ERR Invalid min-idle-time argument for $name" } }
     if n < 0 { 0 } else { n.to_u64() }
 }
 
-fn claim(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn claim(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let slot = group_slot(mut db, a[1], a[2])?
     let last = FIRST_ID
     let c = Claim { min_idle: min_idle(a[4], "XCLAIM")?, justid: false, force: false, at: db.now_ms, retry: .None }
@@ -369,7 +369,7 @@ fn claim(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     .Array(out)
 }
 
-fn auto_claim(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn auto_claim(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let c = Claim { min_idle: min_idle(a[4], "XAUTOCLAIM")?, justid: false, force: false, at: db.now_ms, retry: .None }
     let start = range_start(a[5])?
     let count: i64 = 100
@@ -412,11 +412,11 @@ fn auto_claim(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     .Array([.Bulk(id_text(next)), .Array(out), .Array(deleted)])
 }
 
-fn id_reply(id: Id) -> Reply { .Bulk(id_text(id)) }
+priv fn id_reply(id: Id) -> Reply { .Bulk(id_text(id)) }
 
-fn read_reply(g: Group) -> Reply { if g.read < 0 { .Nil } else { .Int(g.read) } }
+priv fn read_reply(g: Group) -> Reply { if g.read < 0 { .Nil } else { .Int(g.read) } }
 
-fn info_groups(s: Stream, groups: Map<Vec<u8>, Group>) -> Reply {
+priv fn info_groups(s: Stream, groups: Map<Vec<u8>, Group>) -> Reply {
     let out: Vec<Reply> = []
     for name in sorted_names(groups.keys_view()) {
         if groups.get_view(name) is .Some(g) {
@@ -433,7 +433,7 @@ fn info_groups(s: Stream, groups: Map<Vec<u8>, Group>) -> Reply {
     .Array(out)
 }
 
-fn info_consumers(g: Group, now: u64) -> Reply {
+priv fn info_consumers(g: Group, now: u64) -> Reply {
     let out: Vec<Reply> = []
     for name in sorted_names(g.consumers.keys_view()) {
         if g.consumers.lookup(name) is .Some(c) {
@@ -449,7 +449,7 @@ fn info_consumers(g: Group, now: u64) -> Reply {
 }
 
 /// The first `count` pending entries, of one consumer or, with their owner, of all.
-fn pending_rows(g: Group, consumer: Option<Vec<u8>>, count: u64) -> Reply {
+priv fn pending_rows(g: Group, consumer: Option<Vec<u8>>, count: u64) -> Reply {
     let out: Vec<Reply> = []
     for p in g.pel {
         if out.len() >= count { break }
@@ -463,7 +463,7 @@ fn pending_rows(g: Group, consumer: Option<Vec<u8>>, count: u64) -> Reply {
 }
 
 /// The `groups` array of `XINFO STREAM ... FULL`.
-fn full_groups(s: Stream, groups: Map<Vec<u8>, Group>, count: u64) -> Reply {
+priv fn full_groups(s: Stream, groups: Map<Vec<u8>, Group>, count: u64) -> Reply {
     let out: Vec<Reply> = []
     for name in sorted_names(groups.keys_view()) {
         if groups.get_view(name) is .Some(g) {
@@ -494,7 +494,7 @@ fn full_groups(s: Stream, groups: Map<Vec<u8>, Group>, count: u64) -> Reply {
 }
 
 /// `count` is that of `FULL`.
-fn info_stream(s: Stream, groups: Map<Vec<u8>, Group>, count: Option<u64>) -> Reply {
+priv fn info_stream(s: Stream, groups: Map<Vec<u8>, Group>, count: Option<u64>) -> Reply {
     let out: Vec<Reply> = [
         word("length"), .Int(s.entries.len().to_i64()),
         word("last-generated-id"), id_reply(s.last),
@@ -516,7 +516,7 @@ fn info_stream(s: Stream, groups: Map<Vec<u8>, Group>, count: Option<u64>) -> Re
     .Map(out)
 }
 
-fn full_count(a: Vec<Vec<u8>>) -> Option<u64> fails { CmdError } {
+priv fn full_count(a: Vec<Vec<u8>>) -> Option<u64> fails { CmdError } {
     if a.len() == 3 { return .None }
     if upper(a[3]) != "FULL" || (a.len() != 4 && (a.len() != 6 || upper(a[4]) != "COUNT")) { fail syntax() }
     if a.len() == 4 { return .Some(10) }
@@ -524,7 +524,7 @@ fn full_count(a: Vec<Vec<u8>>) -> Option<u64> fails { CmdError } {
     .Some(if n <= 0 { std.u64.MAX } else { n.to_u64() })
 }
 
-fn info_command(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn info_command(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let sub = upper(a[1])
     if !((sub == "STREAM" && a.len() >= 3) || (sub == "GROUPS" && a.len() == 3) || (sub == "CONSUMERS" && a.len() == 4)) {
         fail CmdError { msg: "ERR unknown subcommand or wrong number of arguments for '${text(a[1])}'. Try XINFO HELP." }
@@ -539,7 +539,7 @@ fn info_command(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     fail no_key()
 }
 
-fn set_id(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn set_id(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let id = parse_id(a[2], 0)?
     let added: Option<u64> = .None
     let gone: Option<Id> = .None
@@ -579,7 +579,7 @@ fn set_id(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
 }
 
 /// `XDELEX` and `XACKDEL`: `[KEEPREF|DELREF|ACKED] IDS n id...`.
-fn delete_refs(mut db: Db, a: Vec<Vec<u8>>, acking: bool) -> Reply fails { CmdError } {
+priv fn delete_refs(mut db: Db, a: Vec<Vec<u8>>, acking: bool) -> Reply fails { CmdError } {
     let at: u64 = if acking { 3 } else { 2 }
     let mode = upper(a[at])
     if mode == "KEEPREF" || mode == "DELREF" || mode == "ACKED" { at += 1 } else { mode = "KEEPREF" }
@@ -621,7 +621,7 @@ fn delete_refs(mut db: Db, a: Vec<Vec<u8>>, acking: bool) -> Reply fails { CmdEr
     .Array(out)
 }
 
-pub fn group_commands(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn group_commands(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     match name {
         "XGROUP" => group_command(mut db, a)?,
         "XREADGROUP" => read_group(mut db, a)?,

@@ -1,12 +1,12 @@
 namespace rdbx
 
-pub fn wrong_args(name: str) -> CmdError { CmdError { msg: "ERR wrong number of arguments for '$name' command" } }
+priv fn wrong_args(name: str) -> CmdError { CmdError { msg: "ERR wrong number of arguments for '$name' command" } }
 
-pub fn need(a: Vec<Vec<u8>>, n: u64) fails { CmdError } {
+priv fn need(a: Vec<Vec<u8>>, n: u64) fails { CmdError } {
     if a.len() < n { fail wrong_args(text(a[0])) }
 }
 
-fn type_name(k: Kind) -> str {
+priv fn type_name(k: Kind) -> str {
     match k {
         .Missing => "none",
         .Str => "string",
@@ -18,7 +18,7 @@ fn type_name(k: Kind) -> str {
     }
 }
 
-pub fn live_keys(mut db: Db, pattern: [u8]) -> Vec<Vec<u8>> {
+priv fn live_keys(mut db: Db, pattern: [u8]) -> Vec<Vec<u8>> {
     let out: Vec<Vec<u8>> = []
     for k in move db.all_keys() {
         if db.kind(k) != .Missing && glob(pattern, k) { out.push(move k) }
@@ -27,7 +27,7 @@ pub fn live_keys(mut db: Db, pattern: [u8]) -> Vec<Vec<u8>> {
 }
 
 /// Sets the death time of an existing key; a time already past deletes it.
-fn expire_at(mut db: Db, key: Vec<u8>, at: i64, flag: str) -> Reply fails { CmdError } {
+priv fn expire_at(mut db: Db, key: Vec<u8>, at: i64, flag: str) -> Reply fails { CmdError } {
     if db.kind(key) == .Missing { return .Int(0) }
     let old = db.expires.lookup(key)
     if flag == "NX" && old.is_some() { return .Int(0) }
@@ -45,7 +45,7 @@ fn expire_at(mut db: Db, key: Vec<u8>, at: i64, flag: str) -> Reply fails { CmdE
     .Int(1)
 }
 
-pub fn keys_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn keys_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     match name {
         "DEL" | "UNLINK" => {
             need(a, 2)?
@@ -132,13 +132,13 @@ pub fn keys_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
     }
 }
 
-fn rename(mut db: Db, from: Vec<u8>, to: Vec<u8>) fails { CmdError } {
+priv fn rename(mut db: Db, from: Vec<u8>, to: Vec<u8>) fails { CmdError } {
     if db.kind(from) == .Missing { fail CmdError { msg: "ERR no such key" } }
     if from == to { return }
     if move db.take(from) is .Some(item) { db.place(to, move item) }
 }
 
-fn flush_space(mut db: Db) {
+priv fn flush_space(mut db: Db) {
     if db.watchers.len() > 0 {
         for k in db.all_keys() { db.touch(k) }
     }

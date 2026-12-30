@@ -1,6 +1,6 @@
 namespace rdbx
 
-fn k(i: u64) -> Vec<u8> { bytes("key$i") }
+priv fn k(i: u64) -> Vec<u8> { bytes("key$i") }
 
 test "Dict keeps its index through shrinking and regrowth" {
     let d = Dict.new()

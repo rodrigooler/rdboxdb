@@ -3,29 +3,29 @@ namespace rdbx
 // Packed containers: one heap block per collection (or per list chunk) instead of one per item.
 
 /// Up to this many entries a `Dict` has no hash index and is searched linearly.
-const SMALL: u64 = 8
+priv const SMALL: u64 = 8
 
 /// A list chunk closes at this many bytes or entries.
-const CHUNK_BYTES: u64 = 4096
-const CHUNK_ITEMS: u64 = 1024
+priv const CHUNK_BYTES: u64 = 4096
+priv const CHUNK_ITEMS: u64 = 1024
 
 /// A `Map<Vec<u8>, Vec<u8>>` with the same entry order, stored as records in one byte arena.
 // shortcut: u32 offsets, so one Dict holds at most 4 GB of keys and values; widen if a test ever needs more.
 pub struct Dict {
     /// `[klen][vlen][key][value]`; a length under 255 is one byte, else 255 and four bytes.
-    data: Vec<u8>
+    pub data: Vec<u8>
     /// Offset of each entry's record.
-    ents: Vec<u32>
+    priv ents: Vec<u32>
     /// Open addressing with linear probing; 0 is empty. Unused while small. The low bits hold `entry + 1`,
     /// which always fits below the table size, and the bits above it a piece of the hash, so that a probe
     /// passes over other keys without touching their records.
-    slots: Vec<u32>
+    priv slots: Vec<u32>
     /// Bytes of `data` no entry points at.
-    dead: u64
+    priv dead: u64
 }
 
 @derive(Copy)
-struct Record {
+priv struct Record {
     key: u64
     value: u64
     end: u64
@@ -35,13 +35,13 @@ pub fn Dict.new() -> Dict { Dict { data: [], ents: [], slots: [], dead: 0 } }
 
 pub fn Dict.len(d: Dict) -> u64 { d.ents.len() }
 
-fn read_len(d: Dict, at: u64) -> (u64, u64) {
+priv fn read_len(d: Dict, at: u64) -> (u64, u64) {
     let first = d.data[at]
     if first < 255 { return (first.to_u64(), at + 1) }
     (std.bytes.load_u32_le(d.data, at + 1).to_u64(), at + 5)
 }
 
-fn write_len(mut out: Vec<u8>, n: u64) {
+priv fn write_len(mut out: Vec<u8>, n: u64) {
     if n < 255 {
         out.push(n.to_u8())
         return
@@ -50,7 +50,7 @@ fn write_len(mut out: Vec<u8>, n: u64) {
     out.push_u32_le(n.to_u32())
 }
 
-fn record(d: Dict, i: u64) -> Record {
+priv fn record(d: Dict, i: u64) -> Record {
     let klen = read_len(d, d.ents[i].to_u64())
     let vlen = read_len(d, klen.1)
     let value = vlen.1 + klen.0
@@ -87,11 +87,11 @@ pub fn Dict.value_len(d: Dict, i: u64) -> u64 {
 /// Orders the key of entry `i` against `other`.
 pub fn Dict.key_cmp(d: Dict, i: u64, other: [u8]) -> Ordering { d.key_view(i).cmp(other) }
 
-fn key_is(d: Dict, i: u64, k: [u8]) -> bool { std.bytes.eq(d.key_view(i), k) }
+priv fn key_is(d: Dict, i: u64, k: [u8]) -> bool { std.bytes.eq(d.key_view(i), k) }
 
 /// Eight bytes at a time; the last word overlaps the one before it.
 @overflow(wrap)
-fn dict_hash(k: [u8]) -> u64 {
+priv fn dict_hash(k: [u8]) -> u64 {
     let n = k.len()
     let h: u64 = 14695981039346656037 ^ n
     if n >= 8 {
@@ -112,12 +112,12 @@ fn dict_hash(k: [u8]) -> u64 {
     h ^ (h >> 29)
 }
 
-fn home(d: Dict, k: [u8]) -> u64 { dict_hash(k) & (d.slots.len() - 1) }
+priv fn home(d: Dict, k: [u8]) -> u64 { dict_hash(k) & (d.slots.len() - 1) }
 
 /// The part of a slot that comes from the hash.
-fn tag(d: Dict, hash: u64) -> u32 { (hash >> 32).to_u32() & ~(d.slots.len() - 1).to_u32() }
+priv fn tag(d: Dict, hash: u64) -> u32 { (hash >> 32).to_u32() & ~(d.slots.len() - 1).to_u32() }
 
-fn entry_in(d: Dict, slot: u64) -> u64 { d.slots[slot].to_u64() & (d.slots.len() - 1) }
+priv fn entry_in(d: Dict, slot: u64) -> u64 { d.slots[slot].to_u64() & (d.slots.len() - 1) }
 
 pub fn Dict.index_of_opt(d: Dict, k: [u8]) -> Option<u64> {
     if d.slots.len() == 0 {
@@ -144,9 +144,9 @@ pub fn Dict.get_cloned(d: Dict, k: [u8]) -> Option<Vec<u8>> {
 }
 
 /// The home slot of entry `i`, hashed where the key lies.
-fn home_of(d: Dict, i: u64) -> u64 { home(d, d.key_view(i)) }
+priv fn home_of(d: Dict, i: u64) -> u64 { home(d, d.key_view(i)) }
 
-fn link(mut d: Dict, i: u64) {
+priv fn link(mut d: Dict, i: u64) {
     let hash = dict_hash(d.key_view(i))
     let s = hash & (d.slots.len() - 1)
     loop {
@@ -157,7 +157,7 @@ fn link(mut d: Dict, i: u64) {
 }
 
 /// Rebuilds the hash index for the current number of entries.
-fn reindex(mut d: Dict) {
+priv fn reindex(mut d: Dict) {
     if d.ents.len() <= SMALL {
         d.slots = []
         return
@@ -172,7 +172,7 @@ fn reindex(mut d: Dict) {
 }
 
 /// The slot holding entry `i`.
-fn slot_of(d: Dict, i: u64) -> u64 {
+priv fn slot_of(d: Dict, i: u64) -> u64 {
     let s = home_of(d, i)
     loop {
         if entry_in(d, s) == i + 1 { return s }
@@ -181,7 +181,7 @@ fn slot_of(d: Dict, i: u64) -> u64 {
 }
 
 /// Empties slot `at`, shifting back the entries probing had pushed past it.
-fn unlink(mut d: Dict, at: u64) {
+priv fn unlink(mut d: Dict, at: u64) {
     let mask = d.slots.len() - 1
     let hole = at
     let s = (at + 1) & mask
@@ -198,7 +198,7 @@ fn unlink(mut d: Dict, at: u64) {
     d.slots[hole] = 0
 }
 
-fn write_record(mut d: Dict, k: [u8], v: [u8]) -> u32 {
+priv fn write_record(mut d: Dict, k: [u8], v: [u8]) -> u32 {
     let at = d.data.len().to_u32()
     write_len(mut d.data, k.len())
     write_len(mut d.data, v.len())
@@ -208,7 +208,7 @@ fn write_record(mut d: Dict, k: [u8], v: [u8]) -> u32 {
 }
 
 /// Copies the live records into a fresh arena once over half of it is garbage.
-fn compact(mut d: Dict) {
+priv fn compact(mut d: Dict) {
     if d.dead < 4096 || d.dead * 2 < d.data.len() { return }
     let next: Vec<u8> = Vec.with_capacity(d.data.len() - d.dead)
     let ents: Vec<u32> = Vec.with_capacity(d.ents.len())
@@ -267,7 +267,7 @@ pub fn Dict.grow_value(mut d: Dict, i: u64, len: u64) {
 }
 
 /// Appends `k`, which must be absent, and returns its entry.
-fn add_entry(mut d: Dict, k: [u8], v: [u8]) -> u64 {
+priv fn add_entry(mut d: Dict, k: [u8], v: [u8]) -> u64 {
     let at = write_record(mut d, k, v)
     d.ents.push(at)
     let n = d.ents.len()
@@ -305,13 +305,13 @@ pub fn Dict.add(mut d: Dict, k: [u8]) -> bool {
     true
 }
 
-fn drop_record(mut d: Dict, i: u64) {
+priv fn drop_record(mut d: Dict, i: u64) {
     let r = record(d, i)
     d.dead += r.end - d.ents[i].to_u64()
 }
 
 /// Gives the memory back once a large `Dict` is mostly empty.
-fn shrink(mut d: Dict) {
+priv fn shrink(mut d: Dict) {
     if d.ents.len() == 0 {
         d.data = []
         d.ents = []
@@ -369,7 +369,7 @@ pub fn Dict.values_view(d: Dict) -> Vec<Vec<u8>> {
 
 /// A run of list items. It grows only at its top, which is the list's head when `rev`;
 /// `lo` counts the items already popped from the bottom.
-pub struct Chunk {
+priv struct Chunk {
     data: Vec<u8>
     /// End offset of each item. A chunk over 64 KB holds a single item and ignores it.
     ends: Vec<u16>
@@ -379,35 +379,35 @@ pub struct Chunk {
 
 /// A list as a deque of packed chunks.
 pub struct Rope {
-    chunks: std.VecDeque<Chunk>
-    count: u64
+    priv chunks: std.VecDeque<Chunk>
+    priv count: u64
 }
 
 pub fn Rope.new() -> Rope { Rope { chunks: std.VecDeque.new(), count: 0 } }
 
 pub fn Rope.len(l: Rope) -> u64 { l.count }
 
-fn live(c: Chunk) -> u64 { c.ends.len() - c.lo }
+priv fn live(c: Chunk) -> u64 { c.ends.len() - c.lo }
 
-fn item(c: Chunk, j: u64) -> Vec<u8> {
+priv fn item(c: Chunk, j: u64) -> Vec<u8> {
     if c.ends.len() == 1 { return c.data.clone() }
     let from: u64 = if j == 0 { 0 } else { c.ends[j - 1].to_u64() }
     c.data.view_of()[from..c.ends[j].to_u64()].to_vec()
 }
 
-fn chunk_of(x: [u8], rev: bool) -> Chunk {
+priv fn chunk_of(x: [u8], rev: bool) -> Chunk {
     let c = Chunk { data: [], ends: [], lo: 0, rev }
     chunk_append(mut c, x)
     c
 }
 
-fn chunk_append(mut c: Chunk, x: [u8]) {
+priv fn chunk_append(mut c: Chunk, x: [u8]) {
     c.data.push_bytes(x)
     let end = c.data.len()
     c.ends.push(if end > 65535 { 0 } else { end.to_u16() })
 }
 
-fn fits(c: Chunk, x: [u8]) -> bool { c.ends.len() < CHUNK_ITEMS && c.data.len() + x.len() <= CHUNK_BYTES }
+priv fn fits(c: Chunk, x: [u8]) -> bool { c.ends.len() < CHUNK_ITEMS && c.data.len() + x.len() <= CHUNK_BYTES }
 
 pub fn Rope.push_front(mut l: Rope, x: [u8]) {
     l.count += 1
@@ -436,7 +436,7 @@ pub fn Rope.push_back(mut l: Rope, x: [u8]) {
 }
 
 /// Takes the item at the top of the chunk, or at its bottom.
-fn take(mut c: Chunk, top: bool) -> Vec<u8> {
+priv fn take(mut c: Chunk, top: bool) -> Vec<u8> {
     if top {
         let j = c.ends.len() - 1
         let x = item(c, j)

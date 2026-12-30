@@ -1,37 +1,37 @@
 namespace rdbx.lua
 
-enum Flow {
+priv enum Flow {
     Next
     Break
     Ret(Vec<V>)
 }
 
-fn open_scope(mut vm: Vm, parent: u64) -> u64 {
+priv fn open_scope(mut vm: Vm, parent: u64) -> u64 {
     vm.scopes.push(Scope { parent, names: [], vals: [], varargs: [] })
     vm.scopes.len() - 1
 }
 
 /// Scopes form a stack unless a closure captured one since `funcs` closures existed.
-fn close_scope(mut vm: Vm, scope: u64, funcs: u64) {
+priv fn close_scope(mut vm: Vm, scope: u64, funcs: u64) {
     if vm.funcs.len() == funcs { vm.scopes.truncate(scope) }
 }
 
-fn declare(mut vm: Vm, scope: u64, name: str, move val: V) {
+priv fn declare(mut vm: Vm, scope: u64, name: str, move val: V) {
     vm.scopes[scope].names.push(name.clone())
     vm.scopes[scope].vals.push(move val)
 }
 
 /// Declares `names` with the values at the same places, nil where there is none.
-fn bind(mut vm: Vm, scope: u64, names: [str], mut values: Vec<V>) {
+priv fn bind(mut vm: Vm, scope: u64, names: [str], mut values: Vec<V>) {
     for i in 0..names.len() { declare(mut vm, scope, names[i], taken(mut values, i)) }
 }
 
-fn taken(mut values: Vec<V>, i: u64) -> V { if i < values.len() { std.mem.replace(mut values[i], .Nil) } else { .Nil } }
+priv fn taken(mut values: Vec<V>, i: u64) -> V { if i < values.len() { std.mem.replace(mut values[i], .Nil) } else { .Nil } }
 
 @derive(Copy)
-struct Slot { scope: u64, index: u64 }
+priv struct Slot { scope: u64, index: u64 }
 
-fn find(vm: Vm, scope: u64, name: str) -> Option<Slot> {
+priv fn find(vm: Vm, scope: u64, name: str) -> Option<Slot> {
     loop (s: u64 = scope) {
         if s == NONE { break .None }
         let n = vm.scopes[s].names.len()
@@ -45,13 +45,13 @@ fn find(vm: Vm, scope: u64, name: str) -> Option<Slot> {
     }
 }
 
-fn read_name(vm: Vm, scope: u64, name: str) -> V fails { LuaError } {
+priv fn read_name(vm: Vm, scope: u64, name: str) -> V fails { LuaError } {
     if find(vm, scope, name) is .Some(slot) { return vm.scopes[slot.scope].vals[slot.index].clone() }
     if vm.globals.lookup(name) is .Some(v) { return v }
     fail err("Script attempted to access nonexistent global variable '$name'")
 }
 
-fn varargs(vm: Vm, scope: u64) -> Vec<V> {
+priv fn varargs(vm: Vm, scope: u64) -> Vec<V> {
     loop (s: u64 = scope) {
         if s == NONE { break [] }
         if vm.scopes[s].varargs.len() > 0 { break vm.scopes[s].varargs.clone() }
@@ -60,9 +60,9 @@ fn varargs(vm: Vm, scope: u64) -> Vec<V> {
 }
 
 /// How many `__index` or `__newindex` tables are followed, as in Redis.
-const MAX_CHAIN: u64 = 100
+priv const MAX_CHAIN: u64 = 100
 
-fn index_value(c: Chunk, mut vm: Vm, obj: V, key: V) -> V fails { LuaError } {
+priv fn index_value(c: Chunk, mut vm: Vm, obj: V, key: V) -> V fails { LuaError } {
     loop (at: V = obj.clone(), left: u64 = MAX_CHAIN) {
         if left == 0 { fail err("loop in gettable") }
         let next = match at {
@@ -87,10 +87,10 @@ fn index_value(c: Chunk, mut vm: Vm, obj: V, key: V) -> V fails { LuaError } {
     }
 }
 
-fn first(move values: Vec<V>) -> V { values.try_remove(0) ?? .Nil }
+priv fn first(move values: Vec<V>) -> V { values.try_remove(0) ?? .Nil }
 
 /// Stores `obj[key] = val`, going through `__newindex` when the key is absent.
-fn store_index(c: Chunk, mut vm: Vm, obj: V, key: V, move val: V) fails { LuaError } {
+priv fn store_index(c: Chunk, mut vm: Vm, obj: V, key: V, move val: V) fails { LuaError } {
     loop (at: V = obj.clone(), left: u64 = MAX_CHAIN) {
         if left == 0 { fail err("loop in settable") }
         let .Table(t) = at else {
@@ -111,14 +111,14 @@ fn store_index(c: Chunk, mut vm: Vm, obj: V, key: V, move val: V) fails { LuaErr
 }
 
 /// The result of the first operand's (else the second's) metamethod, if either has one.
-fn meta_binary(c: Chunk, mut vm: Vm, event: str, a: V, b: V) -> Option<V> fails { LuaError } {
+priv fn meta_binary(c: Chunk, mut vm: Vm, event: str, a: V, b: V) -> Option<V> fails { LuaError } {
     let mm = vm.meta(a, event)
     if mm is .Nil { mm = vm.meta(b, event) }
     if mm is .Nil { return .None }
     .Some(first(call_value(c, mut vm, mm, [a.clone(), b.clone()])?))
 }
 
-fn compare(c: Chunk, mut vm: Vm, a: V, b: V, or_equal: bool) -> bool fails { LuaError } {
+priv fn compare(c: Chunk, mut vm: Vm, a: V, b: V, or_equal: bool) -> bool fails { LuaError } {
     if a is .Table(_) && b is .Table(_) {
         if meta_binary(c, mut vm, if or_equal { "__le" } else { "__lt" }, a, b)? is .Some(v) { return truthy(v) }
         if or_equal && meta_binary(c, mut vm, "__lt", b, a)? is .Some(v) { return !truthy(v) }
@@ -126,7 +126,7 @@ fn compare(c: Chunk, mut vm: Vm, a: V, b: V, or_equal: bool) -> bool fails { Lua
     less(a, b, or_equal)?
 }
 
-fn same(c: Chunk, mut vm: Vm, a: V, b: V) -> bool fails { LuaError } {
+priv fn same(c: Chunk, mut vm: Vm, a: V, b: V) -> bool fails { LuaError } {
     if equal(a, b) { return true }
     if a is .Table(_) && b is .Table(_) && !(vm.meta(a, "__eq") is .Nil) && equal(vm.meta(a, "__eq"), vm.meta(b, "__eq")) {
         if meta_binary(c, mut vm, "__eq", a, b)? is .Some(v) { return truthy(v) }
@@ -134,7 +134,7 @@ fn same(c: Chunk, mut vm: Vm, a: V, b: V) -> bool fails { LuaError } {
     false
 }
 
-fn event_of(op: Arith) -> str {
+priv fn event_of(op: Arith) -> str {
     match op {
         .Add => "__add",
         .Sub => "__sub",
@@ -145,7 +145,7 @@ fn event_of(op: Arith) -> str {
     }
 }
 
-pub fn call_value(c: Chunk, mut vm: Vm, f: V, move args: Vec<V>) -> Vec<V> fails { LuaError } {
+priv fn call_value(c: Chunk, mut vm: Vm, f: V, move args: Vec<V>) -> Vec<V> fails { LuaError } {
     enter(mut vm)?
     defer { vm.depth -= 1 }
     match f {
@@ -179,7 +179,7 @@ pub fn call_value(c: Chunk, mut vm: Vm, f: V, move args: Vec<V>) -> Vec<V> fails
 }
 
 /// All the values of an expression: calls and `...` can give several.
-fn eval_multi(c: Chunk, mut vm: Vm, scope: u64, e: u64) -> Vec<V> fails { LuaError } {
+priv fn eval_multi(c: Chunk, mut vm: Vm, scope: u64, e: u64) -> Vec<V> fails { LuaError } {
     match c.exps[e] {
         .Call { f, args } => {
             let func = eval(c, mut vm, scope, f)?
@@ -202,7 +202,7 @@ fn eval_multi(c: Chunk, mut vm: Vm, scope: u64, e: u64) -> Vec<V> fails { LuaErr
 }
 
 /// An expression list, where only the last one expands.
-fn eval_list(c: Chunk, mut vm: Vm, scope: u64, es: Vec<u64>) -> Vec<V> fails { LuaError } {
+priv fn eval_list(c: Chunk, mut vm: Vm, scope: u64, es: Vec<u64>) -> Vec<V> fails { LuaError } {
     let out: Vec<V> = []
     for i in 0..es.len() {
         if i + 1 == es.len() {
@@ -214,7 +214,7 @@ fn eval_list(c: Chunk, mut vm: Vm, scope: u64, es: Vec<u64>) -> Vec<V> fails { L
     out
 }
 
-fn concat_part(v: V) -> Vec<u8> fails { LuaError } {
+priv fn concat_part(v: V) -> Vec<u8> fails { LuaError } {
     match v {
         .Str(_) | .Num(_) => display(v),
         _ => {
@@ -224,7 +224,7 @@ fn concat_part(v: V) -> Vec<u8> fails { LuaError } {
     }
 }
 
-fn less(a: V, b: V, or_equal: bool) -> bool fails { LuaError } {
+priv fn less(a: V, b: V, or_equal: bool) -> bool fails { LuaError } {
     if a is .Num(x) && b is .Num(y) { return if or_equal { x <= y } else { x < y } }
     if a is .Str(x) && b is .Str(y) {
         let o = x.cmp(y)
@@ -235,7 +235,7 @@ fn less(a: V, b: V, or_equal: bool) -> bool fails { LuaError } {
     fail err("attempt to compare $ta with $tb")
 }
 
-fn arithmetic(op: Arith, x: f64, y: f64) -> f64 {
+priv fn arithmetic(op: Arith, x: f64, y: f64) -> f64 {
     match op {
         .Add => x + y,
         .Sub => x - y,
@@ -246,9 +246,9 @@ fn arithmetic(op: Arith, x: f64, y: f64) -> f64 {
     }
 }
 
-const ARITHMETIC: str = "perform arithmetic on"
+priv const ARITHMETIC: str = "perform arithmetic on"
 
-fn binary_op(c: Chunk, mut vm: Vm, scope: u64, op: BinOp, l: u64, r: u64) -> V fails { LuaError } {
+priv fn binary_op(c: Chunk, mut vm: Vm, scope: u64, op: BinOp, l: u64, r: u64) -> V fails { LuaError } {
     let a = eval(c, mut vm, scope, l)?
     if (op == .And && !truthy(a)) || (op == .Or && truthy(a)) { return a }
     let b = eval(c, mut vm, scope, r)?
@@ -271,7 +271,7 @@ fn binary_op(c: Chunk, mut vm: Vm, scope: u64, op: BinOp, l: u64, r: u64) -> V f
     }
 }
 
-fn unary_op(c: Chunk, mut vm: Vm, op: UnOp, v: V) -> V fails { LuaError } {
+priv fn unary_op(c: Chunk, mut vm: Vm, op: UnOp, v: V) -> V fails { LuaError } {
     match op {
         .Not => .Bool(!truthy(v)),
         .Neg => {
@@ -289,7 +289,7 @@ fn unary_op(c: Chunk, mut vm: Vm, op: UnOp, v: V) -> V fails { LuaError } {
     }
 }
 
-fn eval(c: Chunk, mut vm: Vm, scope: u64, e: u64) -> V fails { LuaError } {
+priv fn eval(c: Chunk, mut vm: Vm, scope: u64, e: u64) -> V fails { LuaError } {
     enter(mut vm)?
     defer { vm.depth -= 1 }
     match c.exps[e] {
@@ -340,7 +340,7 @@ fn eval(c: Chunk, mut vm: Vm, scope: u64, e: u64) -> V fails { LuaError } {
 }
 
 /// One loop body in its own scope with the loop variables bound.
-fn iteration(c: Chunk, mut vm: Vm, parent: u64, body: u64, names: [str], move values: Vec<V>) -> Flow fails { LuaError } {
+priv fn iteration(c: Chunk, mut vm: Vm, parent: u64, body: u64, names: [str], move values: Vec<V>) -> Flow fails { LuaError } {
     tick(mut vm)?
     let funcs = vm.funcs.len()
     let scope = open_scope(mut vm, parent)
@@ -350,7 +350,7 @@ fn iteration(c: Chunk, mut vm: Vm, parent: u64, body: u64, names: [str], move va
     flow
 }
 
-fn assign(c: Chunk, mut vm: Vm, scope: u64, targets: Vec<u64>, exps: Vec<u64>) fails { LuaError } {
+priv fn assign(c: Chunk, mut vm: Vm, scope: u64, targets: Vec<u64>, exps: Vec<u64>) fails { LuaError } {
     let values = eval_list(c, mut vm, scope, exps)?
     for i in 0..targets.len() {
         let v = taken(mut values, i)
@@ -372,7 +372,7 @@ fn assign(c: Chunk, mut vm: Vm, scope: u64, targets: Vec<u64>, exps: Vec<u64>) f
     }
 }
 
-fn numeric_for(c: Chunk, mut vm: Vm, scope: u64, name: str, start: u64, stop: u64, step: u64, body: u64) -> Flow fails { LuaError } {
+priv fn numeric_for(c: Chunk, mut vm: Vm, scope: u64, name: str, start: u64, stop: u64, step: u64, body: u64) -> Flow fails { LuaError } {
     let from = number_of(eval(c, mut vm, scope, start)?, "loop over")?
     let to = number_of(eval(c, mut vm, scope, stop)?, "loop over")?
     let by: f64 = 1.0
@@ -387,7 +387,7 @@ fn numeric_for(c: Chunk, mut vm: Vm, scope: u64, name: str, start: u64, stop: u6
     }
 }
 
-fn generic_for(c: Chunk, mut vm: Vm, scope: u64, names: Vec<str>, exps: Vec<u64>, body: u64) -> Flow fails { LuaError } {
+priv fn generic_for(c: Chunk, mut vm: Vm, scope: u64, names: Vec<str>, exps: Vec<u64>, body: u64) -> Flow fails { LuaError } {
     let init = eval_list(c, mut vm, scope, exps)?
     let func = taken(mut init, 0)
     let state = taken(mut init, 1)
@@ -402,7 +402,7 @@ fn generic_for(c: Chunk, mut vm: Vm, scope: u64, names: Vec<str>, exps: Vec<u64>
     }
 }
 
-fn exec_stat(c: Chunk, mut vm: Vm, scope: u64, s: u64) -> Flow fails { LuaError } {
+priv fn exec_stat(c: Chunk, mut vm: Vm, scope: u64, s: u64) -> Flow fails { LuaError } {
     enter(mut vm)?
     defer { vm.depth -= 1 }
     match c.stats[s] {
@@ -459,7 +459,7 @@ fn exec_stat(c: Chunk, mut vm: Vm, scope: u64, s: u64) -> Flow fails { LuaError 
     }
 }
 
-fn exec_block(c: Chunk, mut vm: Vm, scope: u64, block: u64) -> Flow fails { LuaError } {
+priv fn exec_block(c: Chunk, mut vm: Vm, scope: u64, block: u64) -> Flow fails { LuaError } {
     for i in 0..c.blocks[block].len() {
         let flow = exec_stat(c, mut vm, scope, c.blocks[block][i])?
         if !(flow is .Next) { return flow }
@@ -468,7 +468,7 @@ fn exec_block(c: Chunk, mut vm: Vm, scope: u64, block: u64) -> Flow fails { LuaE
 }
 
 /// Runs a parsed chunk as the main function; its first returned value.
-pub fn execute(c: Chunk, mut vm: Vm) -> V fails { LuaError } {
+priv fn execute(c: Chunk, mut vm: Vm) -> V fails { LuaError } {
     let scope = open_scope(mut vm, NONE)
     if move exec_block(c, mut vm, scope, c.main)? is .Ret(values) { first(move values) } else { .Nil }
 }

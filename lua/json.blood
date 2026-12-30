@@ -1,8 +1,8 @@
 namespace rdbx.lua
 
-const JSON_DEPTH: u64 = 100
+priv const JSON_DEPTH: u64 = 100
 
-fn json_string(mut out: Vec<u8>, s: [u8]) {
+priv fn json_string(mut out: Vec<u8>, s: [u8]) {
     out.push('"')
     for c in s {
         match c {
@@ -27,7 +27,7 @@ fn json_string(mut out: Vec<u8>, s: [u8]) {
 }
 
 /// The length of the list when every key of `t` is a positive integer, as `cjson` decides.
-fn list_length(vm: Vm, t: u64) -> Option<u64> {
+priv fn list_length(vm: Vm, t: u64) -> Option<u64> {
     let max = vm.tables[t].arr.len()
     let extra: u64 = 0
     for p in vm.tables[t].map.values_view() {
@@ -45,7 +45,7 @@ fn list_length(vm: Vm, t: u64) -> Option<u64> {
     .Some(max)
 }
 
-pub fn json_encode(vm: Vm, v: V, mut out: Vec<u8>, depth: u64) fails { LuaError } {
+priv fn json_encode(vm: Vm, v: V, mut out: Vec<u8>, depth: u64) fails { LuaError } {
     if depth > JSON_DEPTH { fail err("Cannot serialise, excessive nesting") }
     match v {
         .Nil | .Null => out.push_str("null"),
@@ -88,14 +88,14 @@ pub fn json_encode(vm: Vm, v: V, mut out: Vec<u8>, depth: u64) fails { LuaError 
     }
 }
 
-struct Reader {
+priv struct Reader {
     src: Vec<u8>
     at: u64
 }
 
-fn bad() -> LuaError { err("Expected value but found invalid JSON") }
+priv fn bad() -> LuaError { err("Expected value but found invalid JSON") }
 
-fn blank(mut r: Reader) {
+priv fn blank(mut r: Reader) {
     loop {
         if r.at >= r.src.len() { break }
         let c = r.src[r.at]
@@ -104,9 +104,9 @@ fn blank(mut r: Reader) {
     }
 }
 
-fn peek(r: Reader) -> u8 { if r.at < r.src.len() { r.src[r.at] } else { 0 } }
+priv fn peek(r: Reader) -> u8 { if r.at < r.src.len() { r.src[r.at] } else { 0 } }
 
-fn eat(mut r: Reader, c: u8) -> bool {
+priv fn eat(mut r: Reader, c: u8) -> bool {
     blank(mut r)
     if peek(r) == c {
         r.at += 1
@@ -116,14 +116,14 @@ fn eat(mut r: Reader, c: u8) -> bool {
     }
 }
 
-fn word(mut r: Reader, w: str) -> bool {
+priv fn word(mut r: Reader, w: str) -> bool {
     if r.at + w.len() > r.src.len() { return false }
     for i in 0..w.len() { if r.src[r.at + i] != w.byte(i) { return false } }
     r.at += w.len()
     true
 }
 
-fn hex4(mut r: Reader) -> u64 fails { LuaError } {
+priv fn hex4(mut r: Reader) -> u64 fails { LuaError } {
     let n: u64 = 0
     for _ in 0..4 {
         let .Some(d) = std.enc.hex_nibble(peek(r)) else { fail bad() }
@@ -133,7 +133,7 @@ fn hex4(mut r: Reader) -> u64 fails { LuaError } {
     n
 }
 
-fn read_string(mut r: Reader) -> Vec<u8> fails { LuaError } {
+priv fn read_string(mut r: Reader) -> Vec<u8> fails { LuaError } {
     let out: Vec<u8> = []
     loop {
         if r.at >= r.src.len() { fail bad() }
@@ -169,7 +169,7 @@ fn read_string(mut r: Reader) -> Vec<u8> fails { LuaError } {
     out
 }
 
-pub fn json_value(mut vm: Vm, mut r: Reader, depth: u64) -> V fails { LuaError } {
+priv fn json_value(mut vm: Vm, mut r: Reader, depth: u64) -> V fails { LuaError } {
     if depth > JSON_DEPTH { fail err("Found too many nested data structures") }
     blank(mut r)
     if eat(mut r, '"') { return .Str(read_string(mut r)?) }
@@ -211,7 +211,7 @@ pub fn json_value(mut vm: Vm, mut r: Reader, depth: u64) -> V fails { LuaError }
     if parse_number(r.src[from..r.at]) is .Some(n) { .Num(n) } else { fail bad() }
 }
 
-pub fn json_decode(mut vm: Vm, move src: Vec<u8>) -> V fails { LuaError } {
+priv fn json_decode(mut vm: Vm, move src: Vec<u8>) -> V fails { LuaError } {
     let r = Reader { src, at: 0 }
     let v = json_value(mut vm, mut r, 0)?
     blank(mut r)

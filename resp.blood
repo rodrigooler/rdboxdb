@@ -1,27 +1,27 @@
 namespace rdbx
 
-const MAX_ARGS: u64 = 1_048_576
-const MAX_BULK: u64 = 67_108_864
-const KEEP_ARG: u64 = 4096
+priv const MAX_ARGS: u64 = 1_048_576
+priv const MAX_BULK: u64 = 67_108_864
+priv const KEEP_ARG: u64 = 4096
 
-pub struct Protocol { msg: str }
+priv struct Protocol { msg: str }
 
 /// The end of the line starting at `at` (the index of `\r`), or `None` while incomplete.
-fn line_end(b: [u8], at: u64) -> Option<u64> {
+priv fn line_end(b: [u8], at: u64) -> Option<u64> {
     for i in at..b.len() {
         if b[i] == '\r' && i + 1 < b.len() { return .Some(i) }
     }
     .None
 }
 
-fn length(b: [u8], limit: u64) -> u64 fails { Protocol } {
+priv fn length(b: [u8], limit: u64) -> u64 fails { Protocol } {
     let n = try { std.num.parse_u64(text(b))? } catch { std.Malformed { .. } | std.Overflow { .. } => fail Protocol { msg: "ERR Protocol error: invalid length" } }
     if n > limit { fail Protocol { msg: "ERR Protocol error: invalid length" } }
     n
 }
 
 /// The number between `at` and the next `\r\n`, leaving `at` after it; `None` needs more input.
-fn header(b: [u8], mut at: u64, limit: u64) -> Option<u64> fails { Protocol } {
+priv fn header(b: [u8], mut at: u64, limit: u64) -> Option<u64> fails { Protocol } {
     let n: u64 = 0
     for i in at..b.len() {
         let c = b[i]
@@ -44,7 +44,7 @@ fn header(b: [u8], mut at: u64, limit: u64) -> Option<u64> fails { Protocol } {
 }
 
 /// Sets argument `i`, in the buffer an earlier request left there.
-fn set_arg(mut args: Vec<Vec<u8>>, mut spare: Vec<Vec<u8>>, i: u64, b: [u8]) {
+priv fn set_arg(mut args: Vec<Vec<u8>>, mut spare: Vec<Vec<u8>>, i: u64, b: [u8]) {
     if i == args.len() { args.push(spare.try_pop() ?? []) }
     // One huge argument must not stay allocated for good.
     if args[i].cap() > KEEP_ARG { args[i] = [] }
@@ -55,7 +55,7 @@ fn set_arg(mut args: Vec<Vec<u8>>, mut spare: Vec<Vec<u8>>, i: u64, b: [u8]) {
 /// Parses the RESP array of bulk strings, or the inline command, at `at` into `args`.
 /// Returns where the next request starts; `None` needs more input. `args` and `spare` keep their buffers
 /// between requests, so a small command allocates nothing.
-pub fn parse_request(b: [u8], from: u64, mut args: Vec<Vec<u8>>, mut spare: Vec<Vec<u8>>) -> Option<u64> fails { Protocol } {
+priv fn parse_request(b: [u8], from: u64, mut args: Vec<Vec<u8>>, mut spare: Vec<Vec<u8>>) -> Option<u64> fails { Protocol } {
     if from >= b.len() { return .None }
     let used: u64 = 0
     let next = if b[from] != '*' {
@@ -93,35 +93,35 @@ pub fn parse_request(b: [u8], from: u64, mut args: Vec<Vec<u8>>, mut spare: Vec<
     .Some(next)
 }
 
-fn line(mut out: std.bytes.Bytes, lead: u8, body: str) {
+priv fn line(mut out: std.bytes.Bytes, lead: u8, body: str) {
     out.push_byte(lead)
     out.push_str(body)
     out.push_str("\r\n")
 }
 
-fn sized(mut out: std.bytes.Bytes, lead: u8, n: u64) {
+priv fn sized(mut out: std.bytes.Bytes, lead: u8, n: u64) {
     out.push_byte(lead)
     out.push_u64(n)
     out.push_str("\r\n")
 }
 
-fn bulk_string(mut out: std.bytes.Bytes, lead: u8, b: [u8]) {
+priv fn bulk_string(mut out: std.bytes.Bytes, lead: u8, b: [u8]) {
     sized(mut out, lead, b.len())
     out.push_bytes(b)
     out.push_str("\r\n")
 }
 
-fn all(mut out: std.bytes.Bytes, items: Vec<Reply>, proto: u8) {
+priv fn all(mut out: std.bytes.Bytes, items: Vec<Reply>, proto: u8) {
     for it in items { encode(mut out, it, proto) }
 }
 
-fn list(mut out: std.bytes.Bytes, lead: u8, items: Vec<Reply>, proto: u8) {
+priv fn list(mut out: std.bytes.Bytes, lead: u8, items: Vec<Reply>, proto: u8) {
     sized(mut out, lead, items.len())
     all(mut out, items, proto)
 }
 
 /// `items` two by two, as nested arrays.
-fn pairs(mut out: std.bytes.Bytes, items: Vec<Reply>, proto: u8) {
+priv fn pairs(mut out: std.bytes.Bytes, items: Vec<Reply>, proto: u8) {
     sized(mut out, '*', items.len() / 2)
     for i in 0..items.len() {
         if i % 2 == 0 { sized(mut out, '*', 2) }
@@ -130,7 +130,7 @@ fn pairs(mut out: std.bytes.Bytes, items: Vec<Reply>, proto: u8) {
 }
 
 /// `proto` is the connection's RESP version, 2 or 3.
-pub fn encode(mut out: std.bytes.Bytes, r: Reply, proto: u8) {
+priv fn encode(mut out: std.bytes.Bytes, r: Reply, proto: u8) {
     let three = proto == 3
     match r {
         .Status(s) => line(mut out, '+', s),

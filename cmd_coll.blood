@@ -1,7 +1,7 @@
 namespace rdbx
 
 /// Redis index rules: negative counts from the end; returns the half-open `[from, to)` inside `len`.
-pub fn slice_bounds(start: i64, stop: i64, len: u64) -> (u64, u64) {
+priv fn slice_bounds(start: i64, stop: i64, len: u64) -> (u64, u64) {
     let n = len.to_i64()
     let from = if start < 0 { std.num.max(n + start, 0) } else { start }
     let to = if stop < 0 { n + stop } else { std.num.min(stop, n - 1) }
@@ -9,9 +9,9 @@ pub fn slice_bounds(start: i64, stop: i64, len: u64) -> (u64, u64) {
     (from.to_u64(), (to + 1).to_u64())
 }
 
-pub fn missing(name: str) -> CmdError { CmdError { msg: "ERR unknown command '$name' (not implemented by rdboxdb)" } }
+priv fn missing(name: str) -> CmdError { CmdError { msg: "ERR unknown command '$name' (not implemented by rdboxdb)" } }
 
-fn count_arg(a: Vec<Vec<u8>>, at: u64) -> i64 fails { CmdError } {
+priv fn count_arg(a: Vec<Vec<u8>>, at: u64) -> i64 fails { CmdError } {
     let n = int(a[at])?
     if n < 0 { fail CmdError { msg: "ERR value is out of range, must be positive" } }
     n
@@ -19,24 +19,24 @@ fn count_arg(a: Vec<Vec<u8>>, at: u64) -> i64 fails { CmdError } {
 
 // ---- hashes ----
 
-fn hash_put(mut h: Dict, field: Vec<u8>, value: Vec<u8>) -> u64 {
+priv fn hash_put(mut h: Dict, field: Vec<u8>, value: Vec<u8>) -> u64 {
     let before = h.len()
     let _ = h.put(field, value)
     h.len() - before
 }
 
-fn hash_field(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> Option<Vec<u8>> fails { CmdError } {
+priv fn hash_field(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> Option<Vec<u8>> fails { CmdError } {
     if !db.expect(key, .Hash)? { return .None }
     if db.hashes.get_view(key) is .Some(h) { h.get_cloned(field) } else { .None }
 }
 
-fn hash_store(mut db: Db, key: Vec<u8>, field: Vec<u8>, value: Vec<u8>) -> i64 fails { CmdError } {
+priv fn hash_store(mut db: Db, key: Vec<u8>, field: Vec<u8>, value: Vec<u8>) -> i64 fails { CmdError } {
     let i = db.open(key, .Hash)?
     let all = db.hashes.values_view_mut()
     hash_put(mut all[i], field, value).to_i64()
 }
 
-pub fn hash_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn hash_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     need(a, 2)?
     let key = a[1]
     match name {
@@ -136,9 +136,9 @@ pub fn hash_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
 // ---- lists ----
 
 @derive(Copy, Eq)
-enum End { Left, Right }
+priv enum End { Left, Right }
 
-fn end_of(b: [u8]) -> End fails { CmdError } {
+priv fn end_of(b: [u8]) -> End fails { CmdError } {
     match upper(b) {
         "LEFT" => .Left,
         "RIGHT" => .Right,
@@ -146,13 +146,13 @@ fn end_of(b: [u8]) -> End fails { CmdError } {
     }
 }
 
-fn list_len(mut db: Db, key: Vec<u8>) -> u64 fails { CmdError } {
+priv fn list_len(mut db: Db, key: Vec<u8>) -> u64 fails { CmdError } {
     if !db.expect(key, .List)? { return 0 }
     if db.lists.get_view(key) is .Some(l) { l.len() } else { 0 }
 }
 
 /// The elements at `[start, stop]` by Redis index rules.
-fn list_range(mut db: Db, key: Vec<u8>, start: i64, stop: i64) -> Vec<Vec<u8>> fails { CmdError } {
+priv fn list_range(mut db: Db, key: Vec<u8>, start: i64, stop: i64) -> Vec<Vec<u8>> fails { CmdError } {
     let out: Vec<Vec<u8>> = []
     if db.expect(key, .List)? && db.lists.get_view(key) is .Some(l) {
         let bounds = slice_bounds(start, stop, l.len())
@@ -161,14 +161,14 @@ fn list_range(mut db: Db, key: Vec<u8>, start: i64, stop: i64) -> Vec<Vec<u8>> f
     out
 }
 
-fn list_push(mut db: Db, key: Vec<u8>, value: Vec<u8>, end: End) -> u64 fails { CmdError } {
+priv fn list_push(mut db: Db, key: Vec<u8>, value: Vec<u8>, end: End) -> u64 fails { CmdError } {
     let i = db.open(key, .List)?
     let all = db.lists.values_view_mut()
     if end == .Left { all[i].push_front(value) } else { all[i].push_back(value) }
     all[i].len()
 }
 
-pub fn list_pop(mut db: Db, key: Vec<u8>, end: End) -> Option<Vec<u8>> fails { CmdError } {
+priv fn list_pop(mut db: Db, key: Vec<u8>, end: End) -> Option<Vec<u8>> fails { CmdError } {
     if !db.expect(key, .List)? { return .None }
     let i = db.open(key, .List)?
     let all = db.lists.values_view_mut()
@@ -178,12 +178,12 @@ pub fn list_pop(mut db: Db, key: Vec<u8>, end: End) -> Option<Vec<u8>> fails { C
 }
 
 /// Up to `want` elements off one end.
-fn list_pops(mut db: Db, key: Vec<u8>, end: End, want: i64) -> Vec<Reply> fails { CmdError } {
+priv fn list_pops(mut db: Db, key: Vec<u8>, end: End, want: i64) -> Vec<Reply> fails { CmdError } {
     let n = std.num.min(list_len(mut db, key)?, want.to_u64())
     [value_reply(list_pop(mut db, key, end)?) for _ in 0..n]
 }
 
-fn move_item(mut db: Db, from: Vec<u8>, to: Vec<u8>, out: End, into: End) -> Option<Vec<u8>> fails { CmdError } {
+priv fn move_item(mut db: Db, from: Vec<u8>, to: Vec<u8>, out: End, into: End) -> Option<Vec<u8>> fails { CmdError } {
     let _ = db.expect(to, .List)?
     let item = list_pop(mut db, from, out)?
     if item is .Some(v) { let _ = list_push(mut db, to, v, into)? }
@@ -191,10 +191,10 @@ fn move_item(mut db: Db, from: Vec<u8>, to: Vec<u8>, out: End, into: End) -> Opt
 }
 
 /// The longest wait whose end still fits in an `i64` of milliseconds.
-const MAX_WAIT: f64 = 9.2e18
+priv const MAX_WAIT: f64 = 9.2e18
 
 /// A timeout in seconds as whole milliseconds, rounded up so that a tiny one does not mean "forever".
-fn timeout_ms(b: [u8]) -> u64 fails { CmdError } {
+priv fn timeout_ms(b: [u8]) -> u64 fails { CmdError } {
     let secs = try { float(b)? } catch { CmdError { .. } => fail CmdError { msg: "ERR timeout is not a float or out of range" } }
     if secs < 0.0 { fail CmdError { msg: "ERR timeout is negative" } }
     let ms = std.f64.ceil(secs * 1000.0)
@@ -203,7 +203,7 @@ fn timeout_ms(b: [u8]) -> u64 fails { CmdError } {
 }
 
 /// Replaces the whole list with `items`.
-fn list_fill(mut db: Db, key: Vec<u8>, items: Vec<Vec<u8>>) fails { CmdError } {
+priv fn list_fill(mut db: Db, key: Vec<u8>, items: Vec<Vec<u8>>) fails { CmdError } {
     let i = db.open(key, .List)?
     let next = Rope.new()
     for v in items { next.push_back(v) }
@@ -212,7 +212,7 @@ fn list_fill(mut db: Db, key: Vec<u8>, items: Vec<Vec<u8>>) fails { CmdError } {
     db.drop_if_empty(key)
 }
 
-pub fn list_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn list_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     need(a, 2)?
     let key = a[1]
     match name {
@@ -325,15 +325,15 @@ pub fn list_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
 
 // ---- sets ----
 
-fn set_members(mut db: Db, key: Vec<u8>) -> Vec<Vec<u8>> fails { CmdError } {
+priv fn set_members(mut db: Db, key: Vec<u8>) -> Vec<Vec<u8>> fails { CmdError } {
     if db.expect(key, .Set)? && db.sets.get_view(key) is .Some(s) { s.keys_view() } else { [] }
 }
 
-fn set_has(mut db: Db, key: Vec<u8>, member: Vec<u8>) -> i64 fails { CmdError } {
+priv fn set_has(mut db: Db, key: Vec<u8>, member: Vec<u8>) -> i64 fails { CmdError } {
     if db.expect(key, .Set)? && db.sets.get_view(key) is .Some(s) && s.contains(member) { 1 } else { 0 }
 }
 
-fn set_drop(mut db: Db, key: Vec<u8>, members: [Vec<u8>]) -> i64 fails { CmdError } {
+priv fn set_drop(mut db: Db, key: Vec<u8>, members: [Vec<u8>]) -> i64 fails { CmdError } {
     let n: i64 = 0
     if db.expect(key, .Set)? {
         let i = db.open(key, .Set)?
@@ -344,7 +344,7 @@ fn set_drop(mut db: Db, key: Vec<u8>, members: [Vec<u8>]) -> i64 fails { CmdErro
     n
 }
 
-pub fn set_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn set_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     need(a, 2)?
     let key = a[1]
     match name {
@@ -395,7 +395,7 @@ pub fn set_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdE
     }
 }
 
-pub struct ScanOptions {
+priv struct ScanOptions {
     pattern: Vec<u8>
     novalues: bool
     /// `SCAN` only; empty is any.
@@ -403,7 +403,7 @@ pub struct ScanOptions {
 }
 
 /// `cursor [MATCH p] [COUNT n] [TYPE t] [NOVALUES]` with the cursor at `at`. Everything comes in one page.
-pub fn scan_options(a: Vec<Vec<u8>>, at: u64) -> ScanOptions fails { CmdError } {
+priv fn scan_options(a: Vec<Vec<u8>>, at: u64) -> ScanOptions fails { CmdError } {
     let _ = try { std.num.parse_u64(text(a[at]))? } catch { std.Malformed { .. } | std.Overflow { .. } => fail CmdError { msg: "ERR invalid cursor" } }
     let opts = ScanOptions { pattern: bytes("*"), novalues: false, kind: "" }
     loop (i: u64 = at + 1) {
@@ -425,6 +425,6 @@ pub fn scan_options(a: Vec<Vec<u8>>, at: u64) -> ScanOptions fails { CmdError } 
     opts
 }
 
-pub fn scan_page(move items: Vec<Reply>) -> Reply {
+priv fn scan_page(move items: Vec<Reply>) -> Reply {
     .Array([word("0"), .Array(move items)])
 }

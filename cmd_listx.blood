@@ -1,14 +1,14 @@
 namespace rdbx
 
 /// `LMPOP`/`BLMPOP` and `ZMPOP`/`BZMPOP` share `numkeys key... <where> [COUNT n]`.
-pub struct MPop {
+priv struct MPop {
     first: u64
     keys: u64
     end: str
     count: i64
 }
 
-pub fn mpop_args(a: Vec<Vec<u8>>, at: u64, left: str, right: str) -> MPop fails { CmdError } {
+priv fn mpop_args(a: Vec<Vec<u8>>, at: u64, left: str, right: str) -> MPop fails { CmdError } {
     let n = num_keys(a, at)?
     let i = at + 1 + n
     if i >= a.len() { fail syntax() }
@@ -23,7 +23,7 @@ pub fn mpop_args(a: Vec<Vec<u8>>, at: u64, left: str, right: str) -> MPop fails 
     MPop { first: at + 1, keys: n, end, count }
 }
 
-fn pop_first(mut db: Db, a: Vec<Vec<u8>>, m: MPop) -> Option<Reply> fails { CmdError } {
+priv fn pop_first(mut db: Db, a: Vec<Vec<u8>>, m: MPop) -> Option<Reply> fails { CmdError } {
     for k in m.first..m.first + m.keys {
         if !db.expect(a[k], .List)? { continue }
         let taken = list_pops(mut db, a[k], end_of(bytes(m.end))?, m.count)?
@@ -32,7 +32,7 @@ fn pop_first(mut db: Db, a: Vec<Vec<u8>>, m: MPop) -> Option<Reply> fails { CmdE
     .None
 }
 
-fn push_existing(mut db: Db, a: Vec<Vec<u8>>, end: End) -> Reply fails { CmdError } {
+priv fn push_existing(mut db: Db, a: Vec<Vec<u8>>, end: End) -> Reply fails { CmdError } {
     if !db.expect(a[1], .List)? { return .Int(0) }
     let i = db.open(a[1], .List)?
     let all = db.lists.values_view_mut()
@@ -42,7 +42,7 @@ fn push_existing(mut db: Db, a: Vec<Vec<u8>>, end: End) -> Reply fails { CmdErro
     .Int(all[i].len().to_i64())
 }
 
-fn insert(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn insert(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let side = upper(a[2])
     if side != "BEFORE" && side != "AFTER" { fail syntax() }
     if !db.expect(a[1], .List)? { return .Int(0) }
@@ -58,7 +58,7 @@ fn insert(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
 }
 
 /// `LPOS key element [RANK r] [COUNT n] [MAXLEN m]`.
-fn position(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn position(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let rank: i64 = 1
     let count: i64 = 1
     let many = false
@@ -103,7 +103,7 @@ fn position(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     if many { .Array(found) } else { found.try_pop() ?? .Nil }
 }
 
-pub fn list_extra_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn list_extra_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     match name {
         "LPUSHX" => push_existing(mut db, a, .Left)?,
         "RPUSHX" => push_existing(mut db, a, .Right)?,

@@ -1,21 +1,21 @@
 namespace rdbx
 
 /// `DUMP`/`RESTORE` payloads are rdboxdb's own, not Redis's RDB format.
-const MAGIC: str = "RDBX2"
+priv const MAGIC: str = "RDBX2"
 
-fn put(mut out: Vec<u8>, b: [u8]) {
+priv fn put(mut out: Vec<u8>, b: [u8]) {
     out.push_u32_le(b.len().to_u32())
     out.push_bytes(b)
 }
 
-fn put_n(mut out: Vec<u8>, n: u64) { out.push_u64_le(n) }
+priv fn put_n(mut out: Vec<u8>, n: u64) { out.push_u64_le(n) }
 
-fn put_id(mut out: Vec<u8>, id: Id) {
+priv fn put_id(mut out: Vec<u8>, id: Id) {
     put_n(mut out, id.ms)
     put_n(mut out, id.seq)
 }
 
-pub fn dump(item: Item) -> Vec<u8> {
+priv fn dump(item: Item) -> Vec<u8> {
     let out = bytes(MAGIC)
     match item.value {
         .Str(s) => {
@@ -72,7 +72,7 @@ pub fn dump(item: Item) -> Vec<u8> {
     out
 }
 
-fn dump_group(mut out: Vec<u8>, g: Group) {
+priv fn dump_group(mut out: Vec<u8>, g: Group) {
     put_id(mut out, g.last)
     put_n(mut out, g.read.to_u64())
     put_n(mut out, g.consumers.len())
@@ -86,35 +86,35 @@ fn dump_group(mut out: Vec<u8>, g: Group) {
     }
 }
 
-struct Reader {
+priv struct Reader {
     data: [u8]
     at: u64
 }
 
-fn bad() -> CmdError { CmdError { msg: "ERR DUMP payload version or checksum are wrong" } }
+priv fn bad() -> CmdError { CmdError { msg: "ERR DUMP payload version or checksum are wrong" } }
 
 /// Goes past the next `n` bytes and returns where they start.
-fn skip(mut r: Reader, n: u64) -> u64 fails { CmdError } {
+priv fn skip(mut r: Reader, n: u64) -> u64 fails { CmdError } {
     if n > r.data.len() - r.at { fail bad() }
     let from = r.at
     r.at += n
     from
 }
 
-fn get(mut r: Reader) -> Vec<u8> fails { CmdError } {
+priv fn get(mut r: Reader) -> Vec<u8> fails { CmdError } {
     let head = skip(mut r, 4)?
     let from = skip(mut r, std.bytes.load_u32_le(r.data, head).to_u64())?
     r.data[from..r.at].to_vec()
 }
 
-fn get_n(mut r: Reader) -> u64 fails { CmdError } {
+priv fn get_n(mut r: Reader) -> u64 fails { CmdError } {
     let from = skip(mut r, 8)?
     std.bytes.load_u64_le(r.data, from)
 }
 
-fn get_id(mut r: Reader) -> Id fails { CmdError } { Id { ms: get_n(mut r)?, seq: get_n(mut r)? } }
+priv fn get_id(mut r: Reader) -> Id fails { CmdError } { Id { ms: get_n(mut r)?, seq: get_n(mut r)? } }
 
-fn get_group(mut r: Reader) -> Group fails { CmdError } {
+priv fn get_group(mut r: Reader) -> Group fails { CmdError } {
     let last = get_id(mut r)?
     let read = get_n(mut r)?.to_i64()
     let consumers: Map<Vec<u8>, Consumer> = Map.new()
@@ -126,7 +126,7 @@ fn get_group(mut r: Reader) -> Group fails { CmdError } {
     Group { last, read, pel, consumers }
 }
 
-fn get_stream(mut r: Reader) -> Value fails { CmdError } {
+priv fn get_stream(mut r: Reader) -> Value fails { CmdError } {
     let s = Stream { entries: std.VecDeque.new(), last: get_id(mut r)?, added: get_n(mut r)?, deleted: get_id(mut r)? }
     for _ in 0..get_n(mut r)? {
         let id = get_id(mut r)?
@@ -139,7 +139,7 @@ fn get_stream(mut r: Reader) -> Value fails { CmdError } {
     .Stream(move s, move groups)
 }
 
-fn load(data: [u8]) -> Value fails { CmdError } {
+priv fn load(data: [u8]) -> Value fails { CmdError } {
     if !std.bytes.starts_with(data, bytes(MAGIC)) { fail bad() }
     let r = Reader { data, at: MAGIC.len() }
     let kind = skip(mut r, 1)?
@@ -184,7 +184,7 @@ fn load(data: [u8]) -> Value fails { CmdError } {
     value
 }
 
-pub fn restore(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn restore(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let replace = false
     let absolute = false
     loop (i: u64 = 4) {

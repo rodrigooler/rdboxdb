@@ -1,13 +1,13 @@
 namespace rdbx.lua
 
-fn start(mut db: rdbx.Db, read_only: bool) -> Vm {
+priv fn start(mut db: rdbx.Db, read_only: bool) -> Vm {
     let vm = Vm { db: rdbx.Db.new(), tables: [], funcs: [], scopes: [], globals: Map.new(), steps: 0, depth: 0, read_only, registered: [] }
     std.mem.swap(mut db, mut vm.db)
     globals(mut vm)
     vm
 }
 
-fn strings(mut vm: Vm, items: Vec<Vec<u8>>) -> V {
+priv fn strings(mut vm: Vm, items: Vec<Vec<u8>>) -> V {
     .Table(vm.list([.Str(it.clone()) for it in items]))
 }
 

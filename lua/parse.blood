@@ -1,18 +1,18 @@
 namespace rdbx.lua
 
 /// "No expression / no block".
-pub const NONE: u64 = 18_446_744_073_709_551_615
+priv const NONE: u64 = 18_446_744_073_709_551_615
 
 @derive(Copy, Eq)
-pub enum Arith { Add, Sub, Mul, Div, Mod, Pow }
+priv enum Arith { Add, Sub, Mul, Div, Mod, Pow }
 
 @derive(Copy, Eq)
-pub enum BinOp { Or, And, Eq, Ne, Lt, Le, Gt, Ge, Concat, Math(Arith) }
+priv enum BinOp { Or, And, Eq, Ne, Lt, Le, Gt, Ge, Concat, Math(Arith) }
 
 @derive(Copy)
-pub enum UnOp { Not, Neg, Len }
+priv enum UnOp { Not, Neg, Len }
 
-pub enum Exp {
+priv enum Exp {
     Nil
     True
     False
@@ -31,7 +31,7 @@ pub enum Exp {
     Paren(u64)
 }
 
-pub enum Stat {
+priv enum Stat {
     Local { names: Vec<str>, exps: Vec<u64> }
     Assign { targets: Vec<u64>, exps: Vec<u64> }
     Invoke(u64)
@@ -46,13 +46,13 @@ pub enum Stat {
     Break
 }
 
-pub struct Proto {
+priv struct Proto {
     params: Vec<str>
     vararg: bool
     body: u64
 }
 
-pub struct Chunk {
+priv struct Chunk {
     exps: Vec<Exp>
     stats: Vec<Stat>
     blocks: Vec<Vec<u64>>
@@ -60,16 +60,16 @@ pub struct Chunk {
     main: u64
 }
 
-struct Parser {
+priv struct Parser {
     toks: Vec<Tok>
     pos: u64
     depth: u64
     chunk: Chunk
 }
 
-fn is_sym(p: Parser, s: str) -> bool { p.toks[p.pos] is .Sym(t) && t == s }
+priv fn is_sym(p: Parser, s: str) -> bool { p.toks[p.pos] is .Sym(t) && t == s }
 
-fn accept(mut p: Parser, s: str) -> bool {
+priv fn accept(mut p: Parser, s: str) -> bool {
     if is_sym(p, s) {
         p.pos += 1
         true
@@ -78,28 +78,28 @@ fn accept(mut p: Parser, s: str) -> bool {
     }
 }
 
-fn expect(mut p: Parser, s: str) fails { LuaError } {
+priv fn expect(mut p: Parser, s: str) fails { LuaError } {
     if !accept(mut p, s) { fail err("'$s' expected") }
 }
 
-fn take_name(mut p: Parser) -> str fails { LuaError } {
+priv fn take_name(mut p: Parser) -> str fails { LuaError } {
     let .Name(n) = p.toks[p.pos] else { fail err("name expected") }
     let name = n.clone()
     p.pos += 1
     name
 }
 
-fn add_exp(mut p: Parser, move e: Exp) -> u64 {
+priv fn add_exp(mut p: Parser, move e: Exp) -> u64 {
     p.chunk.exps.push(move e)
     p.chunk.exps.len() - 1
 }
 
-fn add_stat(mut p: Parser, move s: Stat) -> u64 {
+priv fn add_stat(mut p: Parser, move s: Stat) -> u64 {
     p.chunk.stats.push(move s)
     p.chunk.stats.len() - 1
 }
 
-fn block_ends(p: Parser) -> bool {
+priv fn block_ends(p: Parser) -> bool {
     match p.toks[p.pos] {
         .Eof => true,
         .Sym(t) => t == "end" || t == "else" || t == "elseif" || t == "until",
@@ -107,7 +107,7 @@ fn block_ends(p: Parser) -> bool {
     }
 }
 
-fn block(mut p: Parser) -> u64 fails { LuaError } {
+priv fn block(mut p: Parser) -> u64 fails { LuaError } {
     let ids: Vec<u64> = []
     loop {
         if block_ends(p) { break }
@@ -118,13 +118,13 @@ fn block(mut p: Parser) -> u64 fails { LuaError } {
     p.chunk.blocks.len() - 1
 }
 
-fn expr_list(mut p: Parser) -> Vec<u64> fails { LuaError } {
+priv fn expr_list(mut p: Parser) -> Vec<u64> fails { LuaError } {
     let out: Vec<u64> = [expr(mut p)?]
     while accept(mut p, ",") { out.push(expr(mut p)?) }
     out
 }
 
-fn function_body(mut p: Parser, method: bool) -> u64 fails { LuaError } {
+priv fn function_body(mut p: Parser, method: bool) -> u64 fails { LuaError } {
     let params: Vec<str> = []
     let vararg = false
     if method { params.push("self") }
@@ -146,11 +146,11 @@ fn function_body(mut p: Parser, method: bool) -> u64 fails { LuaError } {
     p.chunk.protos.len() - 1
 }
 
-fn name_exp(mut p: Parser, name: str) -> u64 { add_exp(mut p, .Name(name.clone())) }
+priv fn name_exp(mut p: Parser, name: str) -> u64 { add_exp(mut p, .Name(name.clone())) }
 
-fn str_exp(mut p: Parser, s: str) -> u64 { add_exp(mut p, .Str(rdbx.bytes(s))) }
+priv fn str_exp(mut p: Parser, s: str) -> u64 { add_exp(mut p, .Str(rdbx.bytes(s))) }
 
-fn if_statement(mut p: Parser) -> u64 fails { LuaError } {
+priv fn if_statement(mut p: Parser) -> u64 fails { LuaError } {
     let conds: Vec<u64> = []
     let blocks: Vec<u64> = []
     let other = NONE
@@ -165,7 +165,7 @@ fn if_statement(mut p: Parser) -> u64 fails { LuaError } {
     add_stat(mut p, .Branch { conds, blocks, other })
 }
 
-fn for_statement(mut p: Parser) -> u64 fails { LuaError } {
+priv fn for_statement(mut p: Parser) -> u64 fails { LuaError } {
     let first = take_name(mut p)?
     if accept(mut p, "=") {
         let start = expr(mut p)?
@@ -187,7 +187,7 @@ fn for_statement(mut p: Parser) -> u64 fails { LuaError } {
     add_stat(mut p, .GenFor { names, exps, body })
 }
 
-fn statement(mut p: Parser) -> u64 fails { LuaError } {
+priv fn statement(mut p: Parser) -> u64 fails { LuaError } {
     p.depth += 1
     if p.depth > 200 { fail err("chunk has too many syntax levels") }
     let id = statement_inner(mut p)?
@@ -195,7 +195,7 @@ fn statement(mut p: Parser) -> u64 fails { LuaError } {
     id
 }
 
-fn statement_inner(mut p: Parser) -> u64 fails { LuaError } {
+priv fn statement_inner(mut p: Parser) -> u64 fails { LuaError } {
     if accept(mut p, "local") {
         if accept(mut p, "function") {
             let name = take_name(mut p)?
@@ -267,7 +267,7 @@ fn statement_inner(mut p: Parser) -> u64 fails { LuaError } {
     add_stat(mut p, .Invoke(first))
 }
 
-fn call_args(mut p: Parser) -> Vec<u64> fails { LuaError } {
+priv fn call_args(mut p: Parser) -> Vec<u64> fails { LuaError } {
     let out: Vec<u64> = []
     if accept(mut p, "(") {
         if !is_sym(p, ")") { out = expr_list(mut p)? }
@@ -283,7 +283,7 @@ fn call_args(mut p: Parser) -> Vec<u64> fails { LuaError } {
     fail err("function arguments expected")
 }
 
-fn suffixed(mut p: Parser) -> u64 fails { LuaError } {
+priv fn suffixed(mut p: Parser) -> u64 fails { LuaError } {
     let e = if accept(mut p, "(") {
         let inner = expr(mut p)?
         expect(mut p, ")")?
@@ -313,7 +313,7 @@ fn suffixed(mut p: Parser) -> u64 fails { LuaError } {
     e
 }
 
-fn table_cons(mut p: Parser) -> u64 fails { LuaError } {
+priv fn table_cons(mut p: Parser) -> u64 fails { LuaError } {
     expect(mut p, "{")?
     let keys: Vec<u64> = []
     let vals: Vec<u64> = []
@@ -342,7 +342,7 @@ fn table_cons(mut p: Parser) -> u64 fails { LuaError } {
     add_exp(mut p, .Cons { keys, vals })
 }
 
-fn simple(mut p: Parser) -> u64 fails { LuaError } {
+priv fn simple(mut p: Parser) -> u64 fails { LuaError } {
     let leaf: Option<Exp> = match p.toks[p.pos] {
         .Num(n) => .Some(.Num(n)),
         .Str(b) => .Some(.Str(b.clone())),
@@ -368,7 +368,7 @@ fn simple(mut p: Parser) -> u64 fails { LuaError } {
 }
 
 /// A binary operator with its left and right binding power.
-fn binary_operator(p: Parser) -> Option<(BinOp, u64, u64)> {
+priv fn binary_operator(p: Parser) -> Option<(BinOp, u64, u64)> {
     let .Sym(op) = p.toks[p.pos] else { return .None }
     .Some(match op {
         "or" => (.Or, 1, 1),
@@ -390,11 +390,11 @@ fn binary_operator(p: Parser) -> Option<(BinOp, u64, u64)> {
     })
 }
 
-fn unary_operator(p: Parser) -> Option<UnOp> {
+priv fn unary_operator(p: Parser) -> Option<UnOp> {
     if is_sym(p, "not") { .Some(.Not) } else if is_sym(p, "-") { .Some(.Neg) } else if is_sym(p, "#") { .Some(.Len) } else { .None }
 }
 
-fn binary(mut p: Parser, limit: u64) -> u64 fails { LuaError } {
+priv fn binary(mut p: Parser, limit: u64) -> u64 fails { LuaError } {
     p.depth += 1
     if p.depth > 200 { fail err("chunk has too many syntax levels") }
     let left = if unary_operator(p) is .Some(op) {
@@ -413,9 +413,9 @@ fn binary(mut p: Parser, limit: u64) -> u64 fails { LuaError } {
     left
 }
 
-fn expr(mut p: Parser) -> u64 fails { LuaError } { binary(mut p, 0)? }
+priv fn expr(mut p: Parser) -> u64 fails { LuaError } { binary(mut p, 0)? }
 
-pub fn parse(source: [u8]) -> Chunk fails { LuaError } {
+priv fn parse(source: [u8]) -> Chunk fails { LuaError } {
     let p = Parser { toks: lex(source)?, pos: 0, depth: 0, chunk: Chunk { exps: [], stats: [], blocks: [], protos: [], main: 0 } }
     let main = block(mut p)?
     if !(p.toks[p.pos] is .Eof) { fail err("'<eof>' expected") }

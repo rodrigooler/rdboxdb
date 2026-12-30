@@ -1,34 +1,34 @@
 namespace rdbx
 
-fn z_len(mut db: Db, key: Vec<u8>) -> u64 fails { CmdError } {
+priv fn z_len(mut db: Db, key: Vec<u8>) -> u64 fails { CmdError } {
     if db.expect(key, .ZSet)? && db.zsets.get_view(key) is .Some(z) { z.len() } else { 0 }
 }
 
 /// The members ranked `[from, to)`, lowest score first.
-fn z_slice(mut db: Db, key: Vec<u8>, from: u64, to: u64) -> Vec<ZItem> fails { CmdError } {
+priv fn z_slice(mut db: Db, key: Vec<u8>, from: u64, to: u64) -> Vec<ZItem> fails { CmdError } {
     if db.expect(key, .ZSet)? && db.zsets.get_view(key) is .Some(z) { z.range(from, to) } else { [] }
 }
 
 /// The ranks `[from, to)` that redis-style index bounds select, counted from the top when `rev`.
-fn z_by_rank(mut db: Db, key: Vec<u8>, start: i64, stop: i64, rev: bool) -> (u64, u64) fails { CmdError } {
+priv fn z_by_rank(mut db: Db, key: Vec<u8>, start: i64, stop: i64, rev: bool) -> (u64, u64) fails { CmdError } {
     let n = z_len(mut db, key)?
     let got = slice_bounds(start, stop, n)
     if rev { (n - got.1, n - got.0) } else { got }
 }
 
-fn z_score(mut db: Db, key: Vec<u8>, member: Vec<u8>) -> Option<f64> fails { CmdError } {
+priv fn z_score(mut db: Db, key: Vec<u8>, member: Vec<u8>) -> Option<f64> fails { CmdError } {
     if db.expect(key, .ZSet)? && db.zsets.get_view(key) is .Some(z) { z.score(member) } else { .None }
 }
 
 /// A NaN has no place in the order.
-fn z_write(mut db: Db, key: Vec<u8>, member: Vec<u8>, score: f64) fails { CmdError } {
+priv fn z_write(mut db: Db, key: Vec<u8>, member: Vec<u8>, score: f64) fails { CmdError } {
     if std.f64.is_nan(score) { fail CmdError { msg: "ERR resulting score is not a number (NaN)" } }
     let i = db.open(key, .ZSet)?
     let all = db.zsets.values_view_mut()
     all[i].put(member, score)
 }
 
-fn z_delete(mut db: Db, key: Vec<u8>, members: [Vec<u8>]) -> i64 fails { CmdError } {
+priv fn z_delete(mut db: Db, key: Vec<u8>, members: [Vec<u8>]) -> i64 fails { CmdError } {
     let n: i64 = 0
     if db.expect(key, .ZSet)? {
         let i = db.open(key, .ZSet)?
@@ -40,9 +40,9 @@ fn z_delete(mut db: Db, key: Vec<u8>, members: [Vec<u8>]) -> i64 fails { CmdErro
 }
 
 @derive(Copy)
-struct Bound { value: f64, open: bool }
+priv struct Bound { value: f64, open: bool }
 
-fn bound(b: [u8]) -> Bound fails { CmdError } {
+priv fn bound(b: [u8]) -> Bound fails { CmdError } {
     let open = b.len() > 0 && b[0] == '('
     let rest = if open { b[1..] } else { b }
     let bad = CmdError { msg: "ERR min or max is not a float" }
@@ -52,7 +52,7 @@ fn bound(b: [u8]) -> Bound fails { CmdError } {
 }
 
 /// The ranks `[from, to)` whose scores sit between the bounds.
-fn z_between(mut db: Db, key: Vec<u8>, lo: Bound, hi: Bound) -> (u64, u64) fails { CmdError } {
+priv fn z_between(mut db: Db, key: Vec<u8>, lo: Bound, hi: Bound) -> (u64, u64) fails { CmdError } {
     if db.expect(key, .ZSet)? && db.zsets.get_view(key) is .Some(z) {
         let from = z.below(lo.value, lo.open)
         (from, std.num.max(from, z.below(hi.value, !hi.open)))
@@ -61,7 +61,7 @@ fn z_between(mut db: Db, key: Vec<u8>, lo: Bound, hi: Bound) -> (u64, u64) fails
     }
 }
 
-fn z_reply(move items: Vec<ZItem>, scores: bool) -> Reply {
+priv fn z_reply(move items: Vec<ZItem>, scores: bool) -> Reply {
     let out: Vec<Reply> = []
     for it in move items {
         out.push(.Bulk(move it.member))
@@ -70,10 +70,10 @@ fn z_reply(move items: Vec<ZItem>, scores: bool) -> Reply {
     if scores { .Pairs(out) } else { .Array(out) }
 }
 
-struct Selected { items: Vec<ZItem>, scores: bool }
+priv struct Selected { items: Vec<ZItem>, scores: bool }
 
 /// Where a `-`, `+`, `[m` or `(m` bound cuts a same-score set: how many members come before it.
-fn lex_cut(items: Vec<ZItem>, b: Vec<u8>, upper_end: bool) -> u64 fails { CmdError } {
+priv fn lex_cut(items: Vec<ZItem>, b: Vec<u8>, upper_end: bool) -> u64 fails { CmdError } {
     let bad = CmdError { msg: "ERR min or max not valid string range item" }
     if b.len() == 1 && b[0] == '-' { return 0 }
     if b.len() == 1 && b[0] == '+' { return items.len() }
@@ -90,14 +90,14 @@ fn lex_cut(items: Vec<ZItem>, b: Vec<u8>, upper_end: bool) -> u64 fails { CmdErr
 }
 
 /// The ranks `[from, to)` between two lex bounds.
-fn z_lex(mut db: Db, key: Vec<u8>, lo: Vec<u8>, hi: Vec<u8>) -> (u64, u64) fails { CmdError } {
+priv fn z_lex(mut db: Db, key: Vec<u8>, lo: Vec<u8>, hi: Vec<u8>) -> (u64, u64) fails { CmdError } {
     let items = z_slice(mut db, key, 0, std.u64.MAX)?
     let from = lex_cut(items, lo, false)?
     (from, std.num.max(from, lex_cut(items, hi, true)?))
 }
 
 /// `ZRANGE` and the legacy `ZREVRANGE`, `ZRANGEBYSCORE` and `ZREVRANGEBYSCORE` forms of it.
-fn z_range(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Selected fails { CmdError } {
+priv fn z_range(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Selected fails { CmdError } {
     let rev = name == "ZREVRANGE" || name == "ZREVRANGEBYSCORE" || name == "ZREVRANGEBYLEX"
     let by_score = name == "ZRANGEBYSCORE" || name == "ZREVRANGEBYSCORE"
     let by_lex = name == "ZRANGEBYLEX" || name == "ZREVRANGEBYLEX"
@@ -145,7 +145,7 @@ fn z_range(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Selected fails { CmdError 
     Selected { items, scores }
 }
 
-fn z_add(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn z_add(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     need(a, 4)?
     let key = a[1]
     let nx = false
@@ -203,7 +203,7 @@ fn z_add(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     .Int(if ch { added + changed } else { added })
 }
 
-fn z_pop(mut db: Db, key: Vec<u8>, max: bool, want: i64) -> Vec<ZItem> fails { CmdError } {
+priv fn z_pop(mut db: Db, key: Vec<u8>, max: bool, want: i64) -> Vec<ZItem> fails { CmdError } {
     let n = z_len(mut db, key)?
     let take = if want < 0 { 0 } else { std.num.min(want.to_u64(), n) }
     let taken = if max { z_slice(mut db, key, n - take, n)? } else { z_slice(mut db, key, 0, take)? }
@@ -212,7 +212,7 @@ fn z_pop(mut db: Db, key: Vec<u8>, max: bool, want: i64) -> Vec<ZItem> fails { C
     taken
 }
 
-pub fn zset_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn zset_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     need(a, 2)?
     let key = a[1]
     match name {
@@ -334,7 +334,7 @@ pub fn zset_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
     }
 }
 
-fn store_zset(mut db: Db, key: Vec<u8>, items: Vec<ZItem>) -> Reply {
+priv fn store_zset(mut db: Db, key: Vec<u8>, items: Vec<ZItem>) -> Reply {
     if items.len() == 0 {
         let _ = db.remove_key(key)
     } else {
@@ -346,7 +346,7 @@ fn store_zset(mut db: Db, key: Vec<u8>, items: Vec<ZItem>) -> Reply {
 }
 
 /// A source of `ZUNION` and friends: a sorted set, or a set whose members score 1.
-fn weighted(mut db: Db, key: Vec<u8>) -> Map<Vec<u8>, f64> fails { CmdError } {
+priv fn weighted(mut db: Db, key: Vec<u8>) -> Map<Vec<u8>, f64> fails { CmdError } {
     let out: Map<Vec<u8>, f64> = Map.new()
     let kind = db.kind(key)
     if kind == .ZSet && db.zsets.get_view(key) is .Some(z) {
@@ -360,9 +360,9 @@ fn weighted(mut db: Db, key: Vec<u8>) -> Map<Vec<u8>, f64> fails { CmdError } {
 }
 
 /// Redis turns the `nan` of `0 * inf` and `inf - inf` into 0.
-fn finite(x: f64) -> f64 { if std.f64.is_nan(x) { 0.0 } else { x } }
+priv fn finite(x: f64) -> f64 { if std.f64.is_nan(x) { 0.0 } else { x } }
 
-fn z_combine(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+priv fn z_combine(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let store = name.ends_with("STORE")
     let card = name == "ZINTERCARD"
     let union = name.starts_with("ZUNION")

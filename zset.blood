@@ -1,10 +1,10 @@
 namespace rdbx
 
 /// A leaf splits in two past this many items.
-const LEAF: u64 = 256
+priv const LEAF: u64 = 256
 
 /// Neighbours in `(score, member)` order: `ents[i]` is the member's entry in `ZSet.scores`, `scores[i]` its score.
-pub struct Leaf {
+priv struct Leaf {
     scores: Vec<f64>
     ents: Vec<u32>
 }
@@ -13,18 +13,18 @@ pub struct Leaf {
 /// B+ tree without its inner nodes: a search is binary over the leaves, then inside one.
 // shortcut: a rank adds up the lengths of the leaves before it, about 5000 per million members; add a tree over them if a test ever ranks far larger sets.
 pub struct ZSet {
-    scores: Dict
-    leaves: Vec<Leaf>
+    pub scores: Dict
+    priv leaves: Vec<Leaf>
 }
 
 @derive(Copy)
-struct Spot { run: u64, at: u64 }
+priv struct Spot { run: u64, at: u64 }
 
 pub fn ZSet.new() -> ZSet { ZSet { scores: Dict.new(), leaves: [] } }
 
 pub fn ZSet.len(z: ZSet) -> u64 { z.scores.len() }
 
-fn score_at(z: ZSet, i: u64) -> f64 { std.f64.from_bits(z.scores.value_u64(i)) }
+priv fn score_at(z: ZSet, i: u64) -> f64 { std.f64.from_bits(z.scores.value_u64(i)) }
 
 pub fn ZSet.score(z: ZSet, member: [u8]) -> Option<f64> {
     if z.scores.index_of_opt(member) is .Some(i) { .Some(score_at(z, i)) } else { .None }
@@ -32,7 +32,7 @@ pub fn ZSet.score(z: ZSet, member: [u8]) -> Option<f64> {
 
 /// The first of `n` positions that is not `before`.
 @inline(always)
-fn first_after(n: u64, before: u64 -> bool) -> u64 {
+priv fn first_after(n: u64, before: u64 -> bool) -> u64 {
     let low: u64 = 0
     let high = n
     while low < high {
@@ -42,21 +42,21 @@ fn first_after(n: u64, before: u64 -> bool) -> u64 {
     low
 }
 
-fn z_less(z: ZSet, r: Leaf, at: u64, score: f64, member: [u8]) -> bool {
+priv fn z_less(z: ZSet, r: Leaf, at: u64, score: f64, member: [u8]) -> bool {
     r.scores[at] < score || (r.scores[at] == score && z.scores.key_cmp(r.ents[at].to_u64(), member) is .Less)
 }
 
 /// Where the first item not before `(score, member)` is; past the last run when there is none.
-fn z_spot(z: ZSet, score: f64, member: [u8]) -> Spot {
+priv fn z_spot(z: ZSet, score: f64, member: [u8]) -> Spot {
     let run = first_after(z.leaves.len()) { r => z_less(z, z.leaves[r], z.leaves[r].ents.len() - 1, score, member) }
     if run == z.leaves.len() { return Spot { run, at: 0 } }
     Spot { run, at: first_after(z.leaves[run].ents.len()) { at => z_less(z, z.leaves[run], at, score, member) } }
 }
 
 /// Where entry `i` is.
-fn z_find(z: ZSet, i: u64) -> Spot { z_spot(z, score_at(z, i), z.scores.key_view(i)) }
+priv fn z_find(z: ZSet, i: u64) -> Spot { z_spot(z, score_at(z, i), z.scores.key_view(i)) }
 
-fn z_link(mut z: ZSet, i: u64, score: f64) {
+priv fn z_link(mut z: ZSet, i: u64, score: f64) {
     let spot = z_spot(z, score, z.scores.key_view(i))
     if z.leaves.len() == 0 { z.leaves = Vec.with_capacity(1) }
     let last = spot.run == z.leaves.len()
@@ -84,7 +84,7 @@ fn z_link(mut z: ZSet, i: u64, score: f64) {
     } catch { std.NotFound { .. } => assert(false) }
 }
 
-fn z_unlink(mut z: ZSet, i: u64) {
+priv fn z_unlink(mut z: ZSet, i: u64) {
     let spot = z_find(z, i)
     try {
         let _ = z.leaves[spot.run].scores.remove_copy(spot.at)?
@@ -126,7 +126,7 @@ pub fn ZSet.put(mut z: ZSet, member: [u8], score: f64) {
     z_link(mut z, i, score)
 }
 
-fn z_before(z: ZSet, run: u64) -> u64 {
+priv fn z_before(z: ZSet, run: u64) -> u64 {
     let n: u64 = 0
     for r in 0..run { n += z.leaves[r].ents.len() }
     n
