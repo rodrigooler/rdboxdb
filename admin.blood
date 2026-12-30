@@ -29,7 +29,7 @@ fn config(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
             }
             continue(i + 2)
         }
-        return .Map(bulk_list(out))
+        return .Map(bulk_list(move out))
     }
     if sub == "SET" && a.len() == 4 && std.text.lower(text(a[2])) == "requirepass" {
         db.password = a[3].clone()
@@ -70,7 +70,7 @@ pub fn server_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { C
             let out: Vec<Vec<u8>> = []
             out.push(bytes("$secs"))
             out.push(bytes("$micros"))
-            bulks(out)
+            bulks(move out)
         }
         "CONFIG" => config(mut db, a)?,
         "COMMAND" => {
@@ -80,7 +80,7 @@ pub fn server_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { C
             } else if sub == "LIST" && a.len() == 2 {
                 let out: Vec<Vec<u8>> = []
                 for c in db.arity.keys_view() { out.push(bytes(std.text.lower(c))) }
-                bulks(out)
+                bulks(move out)
             } else if sub == "INFO" || sub == "DOCS" || sub == "GETKEYS" || sub == "GETKEYSANDFLAGS" {
                 fail unsupported("COMMAND $sub")
             } else if sub == "" {
@@ -120,7 +120,7 @@ pub fn server_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { C
             } else if sub == "USERS" && a.len() == 2 {
                 let out: Vec<Vec<u8>> = []
                 out.push(bytes("default"))
-                bulks(out)
+                bulks(move out)
             } else {
                 fail unsupported("ACL users and rules (only the default user exists)")
             }

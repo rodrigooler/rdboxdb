@@ -76,13 +76,13 @@ pub fn number14(x: f64) -> str {
 
 pub fn bulk(b: [u8]) -> Reply { .Bulk(b.to_vec()) }
 
-pub fn bulk_list(items: Vec<Vec<u8>>) -> Vec<Reply> {
-    let out: Vec<Reply> = []
-    for it in items { out.push(.Bulk(it.clone())) }
+pub fn bulk_list(move items: Vec<Vec<u8>>) -> Vec<Reply> {
+    let out: Vec<Reply> = Vec.with_capacity(items.len())
+    for it in move items { out.push(.Bulk(move it)) }
     out
 }
 
-pub fn bulks(items: Vec<Vec<u8>>) -> Reply { .Array(bulk_list(items)) }
+pub fn bulks(move items: Vec<Vec<u8>>) -> Reply { .Array(bulk_list(move items)) }
 
 pub fn ok() -> Reply { .Status("OK") }
 

@@ -22,7 +22,7 @@ fn parse_id(b: [u8], seq: u64) -> Id fails { CmdError } {
 fn entry_reply(e: StreamEntry) -> Reply {
     let out: Vec<Reply> = []
     out.push(.Bulk(id_text(e.ms, e.seq)))
-    out.push(bulks(e.fields))
+    out.push(bulks(e.fields.clone()))
     .Array(out)
 }
 

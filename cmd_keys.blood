@@ -106,7 +106,7 @@ pub fn keys_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             for k in found { if want == "" || type_name(db.kind(k)) == want { out.push(k.clone()) } }
             let page: Vec<Reply> = []
             page.push(.Bulk(bytes("0")))
-            page.push(bulks(out))
+            page.push(bulks(move out))
             .Array(page)
         }
         "DBSIZE" => {

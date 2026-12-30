@@ -394,7 +394,7 @@ pub fn set_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdE
                 for k in 0..n { taken.push(members.key(k)) }
             }
             let _ = set_drop(mut db, key, taken)?
-            if many { .Set(bulk_list(taken)) } else if taken.len() == 0 { .Nil } else { .Bulk(taken[0].clone()) }
+            if many { .Set(bulk_list(move taken)) } else if taken.len() == 0 { .Nil } else { .Bulk(taken[0].clone()) }
         }
         "SSCAN" => {
             let opts = scan_options(a, 2)?

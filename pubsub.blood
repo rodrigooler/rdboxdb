@@ -91,7 +91,7 @@ fn channel_names(table: Map<Vec<u8>, Map<i32, bool>>, a: Vec<Vec<u8>>) -> Reply 
     for c in table.keys_view() {
         if a.len() < 3 || glob(a[2], c) { found.push(c.clone()) }
     }
-    bulks(found)
+    bulks(move found)
 }
 
 fn channel_counts(table: Map<Vec<u8>, Map<i32, bool>>, a: Vec<Vec<u8>>) -> Reply {

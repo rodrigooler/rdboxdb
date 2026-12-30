@@ -97,7 +97,7 @@ pub fn set_extra_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails 
             if a.len() == 2 { return if names.len() == 0 { .Nil } else { .Bulk(names[db.random() % names.len()].clone()) } }
             let out: Vec<Vec<u8>> = []
             for i in picks(mut db, names.len(), count)? { out.push(names[i].clone()) }
-            bulks(out)
+            bulks(move out)
         }
         _ => fail missing(name),
     }
