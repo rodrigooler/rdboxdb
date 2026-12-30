@@ -107,3 +107,32 @@ test "Dict agrees with a Map through every change, small and indexed" {
         assert(d.values_view() == m.values())
     }
 }
+
+test "Rope agrees with a Vec at both ends, small and long" {
+    for limit in [3u64, 17, 200] {
+        let l = Rope.new()
+        let v: Vec<Vec<u8>> = []
+        let seed: u64 = 11
+        for _ in 0..3000 {
+            seed = (seed * 48271) % 2147483647
+            let x: Vec<u8> = Vec.filled(seed / 4096 % 300, (seed % 251).to_u8())
+            let grow = v.len() == 0 || (seed / 8 % 5 < 3 && v.len() < limit)
+            if grow && seed % 2 == 0 {
+                l.push_front(x)
+                let next: Vec<Vec<u8>> = [move x]
+                for y in v { next.push(y.clone()) }
+                v = move next
+            } else if grow {
+                l.push_back(x)
+                v.push(move x)
+            } else if seed % 2 == 0 {
+                assert(l.pop_front() == .Some(v[0].clone()))
+                v = v.slice(1, v.len())
+            } else {
+                assert(l.pop_back() == v.try_pop())
+            }
+            assert(l.len() == v.len())
+            assert(l.all() == v)
+        }
+    }
+}

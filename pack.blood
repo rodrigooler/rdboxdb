@@ -427,16 +427,97 @@ priv struct Chunk {
     rev: bool
 }
 
-/// A list as a deque of packed chunks.
-pub struct Rope {
-    /// Boxed, so that a list of a few items does not hold room for four chunks, and a push moves one pointer.
-    priv chunks: std.VecDeque<Box<Chunk>>
-    priv count: u64
+/// A long list: a deque of packed chunks.
+priv struct Long {
+    /// Boxed, so that a push moves one pointer.
+    chunks: std.VecDeque<Box<Chunk>>
 }
 
-pub fn Rope.new() -> Rope { Rope { chunks: std.VecDeque.new(), count: 0 } }
+/// A list. Up to `SMALL` items and `SMALL_BYTES` bytes it is only `data`, one `[length][item]` after another.
+pub struct Rope {
+    priv data: Vec<u8>
+    priv count: u64
+    /// None or one, as in `Dict`; once there is one, `data` is empty.
+    priv big: Vec<Long>
+}
+
+pub fn Rope.new() -> Rope { Rope { data: [], count: 0, big: [] } }
 
 pub fn Rope.len(l: Rope) -> u64 { l.count }
+
+/// Makes the list long when one more item of `more` bytes would not leave it small.
+priv fn lengthen(mut l: Rope, more: u64) {
+    if l.big.len() > 0 || (l.count < SMALL && l.data.len() + more <= SMALL_BYTES) { return }
+    let long = Long { chunks: std.VecDeque.new() }
+    for x in l.all() { long.push_back(x) }
+    l.data = []
+    l.big = Vec.with_capacity(1)
+    l.big.push(move long)
+}
+
+pub fn Rope.push_front(mut l: Rope, x: [u8]) {
+    lengthen(mut l, x.len())
+    l.count += 1
+    if l.big.len() > 0 {
+        l.big[0].push_front(x)
+        return
+    }
+    let next: Vec<u8> = Vec.with_capacity(l.data.len() + x.len() + 2)
+    write_len(mut next, x.len())
+    next.push_bytes(x)
+    next.push_bytes(l.data)
+    l.data = move next
+}
+
+pub fn Rope.push_back(mut l: Rope, x: [u8]) {
+    lengthen(mut l, x.len())
+    l.count += 1
+    if l.big.len() > 0 {
+        l.big[0].push_back(x)
+        return
+    }
+    write_len(mut l.data, x.len())
+    l.data.push_bytes(x)
+}
+
+pub fn Rope.pop_front(mut l: Rope) -> Option<Vec<u8>> {
+    if l.count == 0 { return .None }
+    l.count -= 1
+    if l.big.len() > 0 { return l.big[0].pop_front() }
+    let n = read_len(l.data, 0)
+    let x = l.data.view_of()[n.1..n.1 + n.0].to_vec()
+    l.data = l.data.view_of()[n.1 + n.0..].to_vec()
+    .Some(move x)
+}
+
+pub fn Rope.pop_back(mut l: Rope) -> Option<Vec<u8>> {
+    if l.count == 0 { return .None }
+    l.count -= 1
+    if l.big.len() > 0 { return l.big[0].pop_back() }
+    let at: u64 = 0
+    for _ in 0..l.count {
+        let n = read_len(l.data, at)
+        at = n.1 + n.0
+    }
+    let x = l.data.view_of()[read_len(l.data, at).1..].to_vec()
+    l.data.truncate(at)
+    .Some(move x)
+}
+
+/// The items at `[from, to)`, head first.
+pub fn Rope.range(l: Rope, from: u64, to: u64) -> Vec<Vec<u8>> {
+    if l.big.len() > 0 { return l.big[0].range(from, to) }
+    let out: Vec<Vec<u8>> = Vec.with_capacity(if to > from { to - from } else { 0 })
+    let at: u64 = 0
+    for i in 0..std.num.min(to, l.count) {
+        let n = read_len(l.data, at)
+        at = n.1 + n.0
+        if i >= from { out.push(l.data.view_of()[n.1..at].to_vec()) }
+    }
+    out
+}
+
+pub fn Rope.all(l: Rope) -> Vec<Vec<u8>> { l.range(0, l.count) }
 
 priv fn live(c: Chunk) -> u64 { c.ends.len() - c.lo }
 
@@ -466,8 +547,7 @@ priv fn chunk_append(mut c: Chunk, x: [u8]) {
 
 priv fn fits(c: Chunk, x: [u8]) -> bool { c.ends.len() < CHUNK_ITEMS && c.data.len() + x.len() <= CHUNK_BYTES }
 
-pub fn Rope.push_front(mut l: Rope, x: [u8]) {
-    l.count += 1
+priv fn Long.push_front(mut l: Long, x: [u8]) {
     if move l.chunks.pop_front() is .Some(head) {
         let c = head.view_of_mut()
         if c[0].rev && fits(c[0], x) {
@@ -481,8 +561,7 @@ pub fn Rope.push_front(mut l: Rope, x: [u8]) {
     l.chunks.push_front(chunk_of(x, true))
 }
 
-pub fn Rope.push_back(mut l: Rope, x: [u8]) {
-    l.count += 1
+priv fn Long.push_back(mut l: Long, x: [u8]) {
     if move l.chunks.pop_back() is .Some(tail) {
         let c = tail.view_of_mut()
         if !c[0].rev && fits(c[0], x) {
@@ -512,26 +591,24 @@ priv fn take(mut c: Chunk, top: bool) -> Vec<u8> {
     }
 }
 
-pub fn Rope.pop_front(mut l: Rope) -> Option<Vec<u8>> {
+priv fn Long.pop_front(mut l: Long) -> Option<Vec<u8>> {
     let .Some(head) = l.chunks.pop_front() else { return .None }
     let c = head.view_of_mut()
     let x = take(mut c[0], c[0].rev)
-    l.count -= 1
     if live(c[0]) > 0 { l.chunks.push_front(move head) }
     .Some(x)
 }
 
-pub fn Rope.pop_back(mut l: Rope) -> Option<Vec<u8>> {
+priv fn Long.pop_back(mut l: Long) -> Option<Vec<u8>> {
     let .Some(tail) = l.chunks.pop_back() else { return .None }
     let c = tail.view_of_mut()
     let x = take(mut c[0], !c[0].rev)
-    l.count -= 1
     if live(c[0]) > 0 { l.chunks.push_back(move tail) }
     .Some(x)
 }
 
 /// The items at `[from, to)`, head first.
-pub fn Rope.range(l: Rope, from: u64, to: u64) -> Vec<Vec<u8>> {
+priv fn Long.range(l: Long, from: u64, to: u64) -> Vec<Vec<u8>> {
     let out: Vec<Vec<u8>> = Vec.with_capacity(if to > from { to - from } else { 0 })
     let before: u64 = 0
     for k in 0..l.chunks.len() {
@@ -547,5 +624,3 @@ pub fn Rope.range(l: Rope, from: u64, to: u64) -> Vec<Vec<u8>> {
     }
     out
 }
-
-pub fn Rope.all(l: Rope) -> Vec<Vec<u8>> { l.range(0, l.count) }
