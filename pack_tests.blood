@@ -39,3 +39,29 @@ test "Rope works from both ends across chunks and past one chunk per item" {
     for i in 0..3000 { assert((l.pop_back() ?? []) == k(2999 - i)) }
     assert(l.len() == 0)
 }
+
+test "ZSet keeps its order while leaves split, empty and merge" {
+    let z = ZSet.new()
+    // 1000 members in a shuffled order, every score shared by two.
+    for i in 0..1000 {
+        let n = i * 387 % 1000
+        z.put(k(n), (n / 2).to_f64())
+    }
+    assert(z.leaves.len() > 1)
+    for i in 0..1000 { assert(z.rank((i / 2).to_f64(), k(i)) == i) }
+    assert(z.below(100.0, false) == 200)
+    assert(z.below(100.0, true) == 202)
+    // Move the low half to the top, then take all but every tenth member out.
+    for i in 0..500 { z.put(k(i), (i + 1000).to_f64()) }
+    for i in 0..1000 { if i % 10 != 0 { assert(z.remove(k(i))) } }
+    assert(!z.remove(k(1)))
+    assert(z.len() == 100)
+    assert(z.leaves.len() < 5)
+    let all = z.range(0, 100)
+    assert(all.len() == 100)
+    for i in 0..50 {
+        assert(all[i].member == k(500 + i * 10))
+        assert(all[50 + i].member == k(i * 10))
+        assert(all[50 + i].score == (1000 + i * 10).to_f64())
+    }
+}

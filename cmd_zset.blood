@@ -157,7 +157,8 @@ fn z_add(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let ch = false
     let incr = false
     let first = loop (i: u64 = 2) {
-        if i >= a.len() { break i }
+        // A score starts with a sign, a dot or a digit, all below the letters, unless it is `inf`.
+        if i >= a.len() || a[i].len() == 0 || a[i][0] < 'A' { break i }
         let opt = upper(a[i])
         if opt == "NX" { nx = true; continue(i + 1) }
         if opt == "XX" { xx = true; continue(i + 1) }

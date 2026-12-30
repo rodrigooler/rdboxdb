@@ -72,12 +72,12 @@ pub fn Dict.key(d: Dict, i: u64) -> Vec<u8> { d.key_view(i).to_vec() }
 
 pub fn Dict.value(d: Dict, i: u64) -> Vec<u8> { d.value_view(i).to_vec() }
 
-/// The first four value bytes as a number, without copying the value.
-pub fn Dict.value_u32(d: Dict, i: u64) -> u64 {
-    let r = record(d, i)
-    let n: u64 = 0
-    for k in 0..4 { n = n | (d.data[r.value + k].to_u64() << (k * 8)) }
-    n
+/// The first eight value bytes as a number, without copying the value.
+pub fn Dict.value_u64(d: Dict, i: u64) -> u64 { std.bytes.load_u64_le(d.data, record(d, i).value) }
+
+pub fn Dict.set_u64(mut d: Dict, i: u64, x: u64) {
+    let at = record(d, i).value
+    d.data.put_u64_le(at, x)
 }
 
 pub fn Dict.value_len(d: Dict, i: u64) -> u64 {

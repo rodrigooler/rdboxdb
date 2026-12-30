@@ -5,12 +5,9 @@ pub fn text(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
 pub fn upper(b: [u8]) -> str {
     // Command names and options fit in a `str` without allocating.
     if b.len() <= 23 {
-        let s = ""
-        for c in b {
-            if c >= 128 { break }
-            s.push_byte(if c >= 'a' && c <= 'z' { c - 32 } else { c })
-        }
-        if s.len() == b.len() { return s }
+        let fixed: [u8; 23] = [0; 23]
+        for i in 0..b.len() { fixed[i] = if b[i] >= 'a' && b[i] <= 'z' { b[i] - 32 } else { b[i] } }
+        return text(fixed[0..b.len()])
     }
     let out: Vec<u8> = Vec.with_capacity(b.len())
     for c in b {
