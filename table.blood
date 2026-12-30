@@ -28,6 +28,7 @@ pub fn Table.get_cloned<T: std.Clone>(t: Table<T>, k: [u8]) -> Option<T> {
 pub fn Table.ensure<T>(mut t: Table<T>, k: [u8], move init: T) -> u64 {
     if t.names.index_of_opt(k) is .Some(i) { return i }
     t.names.append(k, b"")
+    make_slot(mut t.items)
     t.items.push(move init)
     t.items.len() - 1
 }
@@ -37,12 +38,14 @@ pub fn Table.insert<T>(mut t: Table<T>, k: [u8], move v: T) {
         t.items[i] = move v
     } else {
         t.names.append(k, b"")
+        make_slot(mut t.items)
         t.items.push(move v)
     }
 }
 
 /// The last entry moves into the hole.
 pub fn Table.remove<T>(mut t: Table<T>, k: [u8]) -> Option<T> {
+    if t.items.len() == 0 { return .None }
     let .Some(i) = t.names.index_of_opt(k) else { return .None }
     let _ = t.names.remove(k)
     (try t.items.swap_remove(i)).ok()
