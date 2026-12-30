@@ -7,7 +7,7 @@ In memory, single node, single thread, listens on `127.0.0.1` only. No persisten
 ## Use
 
 ```sh
-blood build rdbx.main -o bin/rdboxdb
+blood build rdbx.main --lto thin -o bin/rdboxdb
 bin/rdboxdb serve --port 6399        # default port: 6379
 bin/rdboxdb serve --requirepass pw   # AUTH required
 TEST_REDIS_URL=redis://127.0.0.1:6399 bun run test
@@ -25,11 +25,11 @@ TEST_REDIS_URL=redis://127.0.0.1:6399 bun run test
 
 Anything else returns an error naming it. It never answers with a fake success.
 
-Strings, hashes, sets and sorted-set members are packed into one byte arena each, and lists into 4 KB chunks. Lists are deques of chunks, sorted sets are sorted leaves of up to 256 members and streams are searched by ID, so push, pop, rank and score range lookups do not slow down as keys grow. `LINDEX` and `LRANGE` deep inside a long list step over one chunk per thousand items or so. `LSET` and `LREM` rebuild the list; `HDEL` on a hash over 128 fields does not keep field order.
+Strings, hashes, sets and sorted sets are packed into one byte arena each, and lists into 4 KB chunks. Up to 16 items, a collection is a plain arena without an index. Lists are deques of chunks, sorted sets are sorted leaves of up to 256 members and streams are searched by ID, so push, pop, rank and score range lookups do not slow down as keys grow. `LINDEX` and `LRANGE` deep inside a long list step over one chunk per thousand items or so. `LSET` and `LREM` rebuild the list; `HDEL` on a hash over 128 fields does not keep field order.
 
 ## Known limits
 
-- Built for small memory: with 100k items, memory is close to Redis's except sorted sets (about 2.5 times more). On macOS `serve` restarts itself once with `MallocSpaceEfficient=1`, about 1.4 ms, so that freed memory goes back to the system; set that variable yourself, to any value, to skip the restart. Activity Monitor's memory column shows the drop, `ps` RSS only part of it.
+- Built for small memory: one collection of 100k items takes about what Redis takes or less, a list of a million items about 1.25 times as much. Thousands of tiny collections take 2 to 2.6 times as much as in Redis (about 200 bytes each). On macOS `serve` restarts itself once with `MallocSpaceEfficient=1`, about 1.4 ms, so that freed memory goes back to the system; set that variable yourself, to any value, to skip the restart. Activity Monitor's memory column shows the drop, `ps` RSS only part of it.
 - One collection, and the string keys of one database, hold at most 4 GB.
 - No persistence, replication, cluster or ACL users; no modules, vector sets or Redis 8 arrays.
 - `DUMP` uses its own format: payloads move between rdboxdb instances, not to or from Redis.
