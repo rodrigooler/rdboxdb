@@ -3,6 +3,15 @@ namespace rdbx.lua
 /// "No expression / no block".
 pub const NONE: u64 = 18_446_744_073_709_551_615
 
+@derive(Copy, Eq)
+pub enum Arith { Add, Sub, Mul, Div, Mod, Pow }
+
+@derive(Copy, Eq)
+pub enum BinOp { Or, And, Eq, Ne, Lt, Le, Gt, Ge, Concat, Math(Arith) }
+
+@derive(Copy)
+pub enum UnOp { Not, Neg, Len }
+
 pub enum Exp {
     Nil
     True
@@ -17,8 +26,8 @@ pub enum Exp {
     Func(u64)
     /// `keys[i]` is `NONE` for a positional item.
     Cons { keys: Vec<u64>, vals: Vec<u64> }
-    Bin { op: str, l: u64, r: u64 }
-    Un { op: str, e: u64 }
+    Bin { op: BinOp, l: u64, r: u64 }
+    Un { op: UnOp, e: u64 }
     Paren(u64)
 }
 
@@ -58,12 +67,7 @@ struct Parser {
     chunk: Chunk
 }
 
-fn is_sym(p: Parser, s: str) -> bool {
-    match p.toks[p.pos] {
-        .Sym(t) => t == s,
-        _ => false,
-    }
-}
+fn is_sym(p: Parser, s: str) -> bool { p.toks[p.pos] is .Sym(t) && t == s }
 
 fn accept(mut p: Parser, s: str) -> bool {
     if is_sym(p, s) {
@@ -79,11 +83,8 @@ fn expect(mut p: Parser, s: str) fails { LuaError } {
 }
 
 fn take_name(mut p: Parser) -> str fails { LuaError } {
-    let name = match p.toks[p.pos] {
-        .Name(n) => n.clone(),
-        _ => "",
-    }
-    if name == "" { fail err("name expected") }
+    let .Name(n) = p.toks[p.pos] else { fail err("name expected") }
+    let name = n.clone()
     p.pos += 1
     name
 }
@@ -118,8 +119,7 @@ fn block(mut p: Parser) -> u64 fails { LuaError } {
 }
 
 fn expr_list(mut p: Parser) -> Vec<u64> fails { LuaError } {
-    let out: Vec<u64> = []
-    out.push(expr(mut p)?)
+    let out: Vec<u64> = [expr(mut p)?]
     while accept(mut p, ",") { out.push(expr(mut p)?) }
     out
 }
@@ -177,8 +177,7 @@ fn for_statement(mut p: Parser) -> u64 fails { LuaError } {
         expect(mut p, "end")?
         return add_stat(mut p, .NumFor { name: first, start, stop, step, body })
     }
-    let names: Vec<str> = []
-    names.push(first)
+    let names: Vec<str> = [first]
     while accept(mut p, ",") { names.push(take_name(mut p)?) }
     expect(mut p, "in")?
     let exps = expr_list(mut p)?
@@ -203,8 +202,7 @@ fn statement_inner(mut p: Parser) -> u64 fails { LuaError } {
             let f = function_body(mut p, false)?
             return add_stat(mut p, .LocalFunc { name, f })
         }
-        let names: Vec<str> = []
-        names.push(take_name(mut p)?)
+        let names: Vec<str> = [take_name(mut p)?]
         while accept(mut p, ",") { names.push(take_name(mut p)?) }
         let exps: Vec<u64> = []
         if accept(mut p, "=") { exps = expr_list(mut p)? }
@@ -251,35 +249,21 @@ fn statement_inner(mut p: Parser) -> u64 fails { LuaError } {
             method = true
         }
         let f = add_exp(mut p, .Func(function_body(mut p, method)?))
-        let targets: Vec<u64> = []
-        targets.push(target)
-        let exps: Vec<u64> = []
-        exps.push(f)
-        return add_stat(mut p, .Assign { targets, exps })
+        let targets: Vec<u64> = [target]
+        return add_stat(mut p, .Assign { targets, exps: [f] })
     }
     let first = suffixed(mut p)?
     if is_sym(p, "=") || is_sym(p, ",") {
-        let targets: Vec<u64> = []
-        targets.push(first)
+        let targets: Vec<u64> = [first]
         while accept(mut p, ",") { targets.push(suffixed(mut p)?) }
         for t in targets {
-            let ok = match p.chunk.exps[t] {
-                .Name(_) => true,
-                .Index { .. } => true,
-                _ => false,
-            }
-            if !ok { fail err("syntax error: cannot assign to this expression") }
+            if !(p.chunk.exps[t] is .Name(_) | .Index { .. }) { fail err("syntax error: cannot assign to this expression") }
         }
         expect(mut p, "=")?
         let exps = expr_list(mut p)?
         return add_stat(mut p, .Assign { targets, exps })
     }
-    let call = match p.chunk.exps[first] {
-        .Call { .. } => true,
-        .Method { .. } => true,
-        _ => false,
-    }
-    if !call { fail err("syntax error: expression is not a statement") }
+    if !(p.chunk.exps[first] is .Call { .. } | .Method { .. }) { fail err("syntax error: expression is not a statement") }
     add_stat(mut p, .Invoke(first))
 }
 
@@ -290,18 +274,11 @@ fn call_args(mut p: Parser) -> Vec<u64> fails { LuaError } {
         expect(mut p, ")")?
         return out
     }
-    if is_sym(p, "{") {
-        out.push(table_cons(mut p)?)
-        return out
-    }
-    let s = match p.toks[p.pos] {
-        .Str(b) => Option<Vec<u8>>.Some(b.clone()),
-        _ => Option<Vec<u8>>.None,
-    }
-    if s is .Some(b) {
+    if is_sym(p, "{") { return [table_cons(mut p)?] }
+    if p.toks[p.pos] is .Str(b) {
+        let text = b.clone()
         p.pos += 1
-        out.push(add_exp(mut p, .Str(b.clone())))
-        return out
+        return [add_exp(mut p, .Str(move text))]
     }
     fail err("function arguments expected")
 }
@@ -342,8 +319,7 @@ fn table_cons(mut p: Parser) -> u64 fails { LuaError } {
     let vals: Vec<u64> = []
     loop {
         if accept(mut p, "}") { break }
-        let named = (p.toks[p.pos] is .Name(_)) && (p.toks[p.pos + 1] is .Sym(_)) && next_is(p, "=")
-        if named {
+        if p.toks[p.pos] is .Name(_) && p.toks[p.pos + 1] is .Sym(next) && next == "=" {
             let key = str_exp(mut p, take_name(mut p)?)
             expect(mut p, "=")?
             keys.push(key)
@@ -366,23 +342,22 @@ fn table_cons(mut p: Parser) -> u64 fails { LuaError } {
     add_exp(mut p, .Cons { keys, vals })
 }
 
-fn next_is(p: Parser, s: str) -> bool {
-    match p.toks[p.pos + 1] {
-        .Sym(t) => t == s,
-        _ => false,
-    }
-}
-
 fn simple(mut p: Parser) -> u64 fails { LuaError } {
-    let leaf = match p.toks[p.pos] {
-        .Num(n) => Option<Exp>.Some(.Num(n)),
-        .Str(b) => Option<Exp>.Some(.Str(b.clone())),
-        .Sym(t) => if t == "nil" { Option<Exp>.Some(.Nil) } else if t == "true" { Option<Exp>.Some(.True) } else if t == "false" { Option<Exp>.Some(.False) } else if t == "..." { Option<Exp>.Some(.Vararg) } else { Option<Exp>.None },
-        _ => Option<Exp>.None,
+    let leaf: Option<Exp> = match p.toks[p.pos] {
+        .Num(n) => .Some(.Num(n)),
+        .Str(b) => .Some(.Str(b.clone())),
+        .Sym(t) => match t {
+            "nil" => .Some(.Nil),
+            "true" => .Some(.True),
+            "false" => .Some(.False),
+            "..." => .Some(.Vararg),
+            _ => .None,
+        },
+        _ => .None,
     }
-    if leaf is .Some(e) {
+    if move leaf is .Some(e) {
         p.pos += 1
-        return add_exp(mut p, e.clone())
+        return add_exp(mut p, move e)
     }
     if is_sym(p, "{") { return table_cons(mut p)? }
     if accept(mut p, "function") {
@@ -392,45 +367,47 @@ fn simple(mut p: Parser) -> u64 fails { LuaError } {
     suffixed(mut p)?
 }
 
-/// Left and right binding power of a binary operator; 0 when `op` is none.
-fn power(op: str) -> (u64, u64) {
-    match op {
-        "or" => (1, 1),
-        "and" => (2, 2),
-        "<" | ">" | "<=" | ">=" | "~=" | "==" => (3, 3),
-        ".." => (5, 4),
-        "+" | "-" => (6, 6),
-        "*" | "/" | "%" => (7, 7),
-        "^" => (10, 9),
-        _ => (0, 0),
-    }
+/// A binary operator with its left and right binding power.
+fn binary_operator(p: Parser) -> Option<(BinOp, u64, u64)> {
+    let .Sym(op) = p.toks[p.pos] else { return .None }
+    .Some(match op {
+        "or" => (.Or, 1, 1),
+        "and" => (.And, 2, 2),
+        "<" => (.Lt, 3, 3),
+        ">" => (.Gt, 3, 3),
+        "<=" => (.Le, 3, 3),
+        ">=" => (.Ge, 3, 3),
+        "~=" => (.Ne, 3, 3),
+        "==" => (.Eq, 3, 3),
+        ".." => (.Concat, 5, 4),
+        "+" => (.Math(.Add), 6, 6),
+        "-" => (.Math(.Sub), 6, 6),
+        "*" => (.Math(.Mul), 7, 7),
+        "/" => (.Math(.Div), 7, 7),
+        "%" => (.Math(.Mod), 7, 7),
+        "^" => (.Math(.Pow), 10, 9),
+        _ => return .None,
+    })
 }
 
-fn current_sym(p: Parser) -> str {
-    match p.toks[p.pos] {
-        .Sym(t) => t.clone(),
-        _ => "",
-    }
+fn unary_operator(p: Parser) -> Option<UnOp> {
+    if is_sym(p, "not") { .Some(.Not) } else if is_sym(p, "-") { .Some(.Neg) } else if is_sym(p, "#") { .Some(.Len) } else { .None }
 }
 
 fn binary(mut p: Parser, limit: u64) -> u64 fails { LuaError } {
     p.depth += 1
     if p.depth > 200 { fail err("chunk has too many syntax levels") }
-    let head = current_sym(p)
-    let left = if head == "not" || head == "-" || head == "#" {
+    let left = if unary_operator(p) is .Some(op) {
         p.pos += 1
         let e = binary(mut p, 8)?
-        add_exp(mut p, .Un { op: head, e })
+        add_exp(mut p, .Un { op, e })
     } else {
         simple(mut p)?
     }
-    loop {
-        let op = current_sym(p)
-        let pw = power(op)
-        if pw.0 <= limit { break }
+    while binary_operator(p) is .Some(b) && b.1 > limit {
         p.pos += 1
-        let right = binary(mut p, pw.1)?
-        left = add_exp(mut p, .Bin { op, l: left, r: right })
+        let right = binary(mut p, b.2)?
+        left = add_exp(mut p, .Bin { op: b.0, l: left, r: right })
     }
     p.depth -= 1
     left
@@ -442,6 +419,7 @@ pub fn parse(source: [u8]) -> Chunk fails { LuaError } {
     let p = Parser { toks: lex(source)?, pos: 0, depth: 0, chunk: Chunk { exps: [], stats: [], blocks: [], protos: [], main: 0 } }
     let main = block(mut p)?
     if !(p.toks[p.pos] is .Eof) { fail err("'<eof>' expected") }
-    p.chunk.main = main
-    p.chunk.clone()
+    let Parser { chunk, .. } = move p
+    chunk.main = main
+    chunk
 }

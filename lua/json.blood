@@ -2,34 +2,28 @@ namespace rdbx.lua
 
 const JSON_DEPTH: u64 = 100
 
-fn json_string(mut out: Vec<u8>, s: Vec<u8>) {
-    let quote: u8 = '"'
-    let back: u8 = '\\'
-    let slash: u8 = '/'
-    out.push(quote)
-    let hex = "0123456789abcdef"
+fn json_string(mut out: Vec<u8>, s: [u8]) {
+    out.push('"')
     for c in s {
-        if c == quote || c == back || c == slash {
-            out.push(back)
-            out.push(c)
-        } else if c == 8 { put(mut out, "\\b") }
-        else if c == 9 { put(mut out, "\\t") }
-        else if c == 10 { put(mut out, "\\n") }
-        else if c == 12 { put(mut out, "\\f") }
-        else if c == 13 { put(mut out, "\\r") }
-        else if c < 32 || c == 127 {
-            put(mut out, "\\u00")
-            out.push(hex.byte((c >> 4).to_u64()))
-            out.push(hex.byte((c & 15).to_u64()))
-        } else {
-            out.push(c)
+        match c {
+            '"' | '\\' | '/' => {
+                out.push('\\')
+                out.push(c)
+            }
+            8 => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            12 => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            _ => if c < 32 || c == 127 {
+                out.push_str("\\u")
+                out.push_hex(c.to_u64(), 4, .Lower)
+            } else {
+                out.push(c)
+            },
         }
     }
-    out.push(quote)
-}
-
-fn put(mut out: Vec<u8>, s: str) {
-    for i in 0..s.len() { out.push(s.byte(i)) }
+    out.push('"')
 }
 
 /// The length of the list when every key of `t` is a positive integer, as `cjson` decides.
@@ -38,7 +32,7 @@ fn list_length(vm: Vm, t: u64) -> Option<u64> {
     let extra: u64 = 0
     for p in vm.tables[t].map.values_view() {
         if p.val is .Nil { continue }
-        if p.key is .Num(n) && n >= 1.0 && n == floor(n) && n < 1.0e6 {
+        if p.key is .Num(n) && n >= 1.0 && n == std.f64.floor(n) && n < 1.0e6 {
             max = std.num.max(max, n.to_u64())
             extra += 1
         } else {
@@ -54,48 +48,42 @@ fn list_length(vm: Vm, t: u64) -> Option<u64> {
 pub fn json_encode(vm: Vm, v: V, mut out: Vec<u8>, depth: u64) fails { LuaError } {
     if depth > JSON_DEPTH { fail err("Cannot serialise, excessive nesting") }
     match v {
-        .Nil | .Null => put(mut out, "null"),
-        .Bool(b) => put(mut out, if b { "true" } else { "false" }),
+        .Nil | .Null => out.push_str("null"),
+        .Bool(b) => out.push_str(if b { "true" } else { "false" }),
         .Num(n) => {
-            if n != n || n == std.f64.INFINITY || n == std.f64.NEG_INFINITY { fail err("Cannot serialise number: must not be NaN or Inf") }
-            put(mut out, rdbx.number14(n))
+            if !std.f64.is_finite(n) { fail err("Cannot serialise number: must not be NaN or Inf") }
+            out.push_str(rdbx.number14(n))
         }
         .Str(s) => json_string(mut out, s),
         .Func(_) | .Native(_) => fail err("Cannot serialise function: type not supported"),
         .Table(t) => {
-            let open: u8 = '['
-            let close: u8 = ']'
-            let comma: u8 = ','
-            let colon: u8 = ':'
-            let lbrace: u8 = '{'
-            let rbrace: u8 = '}'
             if list_length(vm, t) is .Some(n) {
-                out.push(open)
+                out.push('[')
                 for i in 0..n {
-                    if i > 0 { out.push(comma) }
+                    if i > 0 { out.push(',') }
                     let item = vm.get(t, .Num((i + 1).to_f64()))
                     json_encode(vm, item, mut out, depth + 1)?
                 }
-                out.push(close)
+                out.push(']')
                 return
             }
-            out.push(lbrace)
+            out.push('{')
             let written = false
             loop (key: V = .Nil) {
                 let pair = vm.after(t, key)?
                 if pair[0] is .Nil { break }
-                if written { out.push(comma) }
+                if written { out.push(',') }
                 written = true
                 match pair[0] {
                     .Str(s) => json_string(mut out, s),
                     .Num(n) => json_string(mut out, rdbx.bytes(rdbx.number14(n))),
                     _ => fail err("Cannot serialise table: table key must be a number or string"),
                 }
-                out.push(colon)
+                out.push(':')
                 json_encode(vm, pair[1], mut out, depth + 1)?
                 continue(pair[0].clone())
             }
-            out.push(rbrace)
+            out.push('}')
         }
     }
 }
@@ -111,7 +99,7 @@ fn blank(mut r: Reader) {
     loop {
         if r.at >= r.src.len() { break }
         let c = r.src[r.at]
-        if !(c == 32 || c == 9 || c == 10 || c == 13) { break }
+        if !(c == ' ' || c == '\t' || c == '\n' || c == '\r') { break }
         r.at += 1
     }
 }
@@ -138,69 +126,40 @@ fn word(mut r: Reader, w: str) -> bool {
 fn hex4(mut r: Reader) -> u64 fails { LuaError } {
     let n: u64 = 0
     for _ in 0..4 {
-        if parse_number(rdbx.concat(b"0x", r.src[r.at..std.num.min(r.at + 1, r.src.len())])) is .Some(d) {
-            n = n * 16 + d.to_u64()
-        } else {
-            fail bad()
-        }
+        let .Some(d) = std.enc.hex_nibble(peek(r)) else { fail bad() }
+        n = n * 16 + d.to_u64()
         r.at += 1
     }
     n
 }
 
-fn utf8_push(mut out: Vec<u8>, cp: u64) {
-    if cp < 128 {
-        out.push(cp.to_u8())
-    } else if cp < 2048 {
-        out.push((192 + cp / 64).to_u8())
-        out.push((128 + cp % 64).to_u8())
-    } else if cp < 65536 {
-        out.push((224 + cp / 4096).to_u8())
-        out.push((128 + (cp / 64) % 64).to_u8())
-        out.push((128 + cp % 64).to_u8())
-    } else {
-        out.push((240 + cp / 262144).to_u8())
-        out.push((128 + (cp / 4096) % 64).to_u8())
-        out.push((128 + (cp / 64) % 64).to_u8())
-        out.push((128 + cp % 64).to_u8())
-    }
-}
-
 fn read_string(mut r: Reader) -> Vec<u8> fails { LuaError } {
-    let quote: u8 = '"'
-    let back: u8 = '\\'
     let out: Vec<u8> = []
     loop {
         if r.at >= r.src.len() { fail bad() }
         let c = r.src[r.at]
         r.at += 1
-        if c == quote { break }
-        if c != back {
+        if c == '"' { break }
+        if c != '\\' {
             out.push(c)
             continue
         }
         let e = peek(r)
         r.at += 1
-        let b: u8 = 'b'
-        let f: u8 = 'f'
-        let n: u8 = 'n'
-        let cr: u8 = 'r'
-        let t: u8 = 't'
-        let u: u8 = 'u'
-        if e == b { out.push(8) }
-        else if e == f { out.push(12) }
-        else if e == n { out.push(10) }
-        else if e == cr { out.push(13) }
-        else if e == t { out.push(9) }
-        else if e == u {
+        if e == 'b' { out.push(8) }
+        else if e == 'f' { out.push(12) }
+        else if e == 'n' { out.push(10) }
+        else if e == 'r' { out.push(13) }
+        else if e == 't' { out.push(9) }
+        else if e == 'u' {
             let cp = hex4(mut r)?
-            if cp >= 55296 && cp < 56320 && word(mut r, "\\u") {
+            if cp >= 0xd800 && cp < 0xe000 {
+                if cp >= 0xdc00 || !word(mut r, "\\u") { fail bad() }
                 let low = hex4(mut r)?
-                if low < 56320 || low > 57343 { fail bad() }
-                utf8_push(mut out, 65536 + (cp - 55296) * 1024 + (low - 56320))
-            } else {
-                utf8_push(mut out, cp)
+                if low < 0xdc00 || low >= 0xe000 { fail bad() }
+                cp = 0x10000 + (cp - 0xd800) * 1024 + (low - 0xdc00)
             }
+            let _ = out.push_scalar(cp.to_u32())
         } else { out.push(e) }
     }
     out
@@ -209,37 +168,30 @@ fn read_string(mut r: Reader) -> Vec<u8> fails { LuaError } {
 pub fn json_value(mut vm: Vm, mut r: Reader, depth: u64) -> V fails { LuaError } {
     if depth > JSON_DEPTH { fail err("Found too many nested data structures") }
     blank(mut r)
-    let quote: u8 = '"'
-    let lbrace: u8 = '{'
-    let rbrace: u8 = '}'
-    let open: u8 = '['
-    let close: u8 = ']'
-    let comma: u8 = ','
-    let colon: u8 = ':'
-    if eat(mut r, quote) { return .Str(read_string(mut r)?) }
-    if eat(mut r, open) {
+    if eat(mut r, '"') { return .Str(read_string(mut r)?) }
+    if eat(mut r, '[') {
         let t = vm.new_table()
-        if eat(mut r, close) { return .Table(t) }
+        if eat(mut r, ']') { return .Table(t) }
         loop (i: u64 = 1) {
             let item = json_value(mut vm, mut r, depth + 1)?
             vm.set(t, .Num(i.to_f64()), move item)?
-            if eat(mut r, close) { break }
-            if !eat(mut r, comma) { fail bad() }
+            if eat(mut r, ']') { break }
+            if !eat(mut r, ',') { fail bad() }
             continue(i + 1)
         }
         return .Table(t)
     }
-    if eat(mut r, lbrace) {
+    if eat(mut r, '{') {
         let t = vm.new_table()
-        if eat(mut r, rbrace) { return .Table(t) }
+        if eat(mut r, '}') { return .Table(t) }
         loop {
-            if !eat(mut r, quote) { fail bad() }
+            if !eat(mut r, '"') { fail bad() }
             let key = read_string(mut r)?
-            if !eat(mut r, colon) { fail bad() }
+            if !eat(mut r, ':') { fail bad() }
             let item = json_value(mut vm, mut r, depth + 1)?
             vm.set(t, .Str(key), move item)?
-            if eat(mut r, rbrace) { break }
-            if !eat(mut r, comma) { fail bad() }
+            if eat(mut r, '}') { break }
+            if !eat(mut r, ',') { fail bad() }
         }
         return .Table(t)
     }
@@ -249,21 +201,14 @@ pub fn json_value(mut vm: Vm, mut r: Reader, depth: u64) -> V fails { LuaError }
     let from = r.at
     loop {
         let c = peek(r)
-        let zero: u8 = '0'
-        let nine: u8 = '9'
-        let dash: u8 = '-'
-        let plus: u8 = '+'
-        let dot: u8 = '.'
-        let e: u8 = 'e'
-        let eu: u8 = 'E'
-        if !((c >= zero && c <= nine) || c == dash || c == plus || c == dot || c == e || c == eu) { break }
+        if !(std.text.is_ascii_digit(c) || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E') { break }
         r.at += 1
     }
     if parse_number(r.src[from..r.at]) is .Some(n) { .Num(n) } else { fail bad() }
 }
 
-pub fn json_decode(mut vm: Vm, src: Vec<u8>) -> V fails { LuaError } {
-    let r = Reader { src: src.clone(), at: 0 }
+pub fn json_decode(mut vm: Vm, move src: Vec<u8>) -> V fails { LuaError } {
+    let r = Reader { src, at: 0 }
     let v = json_value(mut vm, mut r, 0)?
     blank(mut r)
     if r.at < r.src.len() { fail err("Expected the end but found more JSON") }

@@ -21,6 +21,14 @@ fn declare(mut vm: Vm, scope: u64, name: str, move val: V) {
     vm.scopes[scope].vals.push(move val)
 }
 
+/// Declares `names` with the values at the same places, nil where there is none.
+fn bind(mut vm: Vm, scope: u64, names: [str], mut values: Vec<V>) {
+    for i in 0..names.len() { declare(mut vm, scope, names[i], taken(mut values, i)) }
+}
+
+fn taken(mut values: Vec<V>, i: u64) -> V { if i < values.len() { std.mem.replace(mut values[i], .Nil) } else { .Nil } }
+
+@derive(Copy)
 struct Slot { scope: u64, index: u64 }
 
 fn find(vm: Vm, scope: u64, name: str) -> Option<Slot> {
@@ -39,7 +47,7 @@ fn find(vm: Vm, scope: u64, name: str) -> Option<Slot> {
 
 fn read_name(vm: Vm, scope: u64, name: str) -> V fails { LuaError } {
     if find(vm, scope, name) is .Some(slot) { return vm.scopes[slot.scope].vals[slot.index].clone() }
-    if vm.globals.get_cloned(name) is .Some(v) { return v.clone() }
+    if vm.globals.lookup(name) is .Some(v) { return v }
     fail err("Script attempted to access nonexistent global variable '$name'")
 }
 
@@ -126,15 +134,14 @@ fn same(c: Chunk, mut vm: Vm, a: V, b: V) -> bool fails { LuaError } {
     false
 }
 
-fn event_of(op: str) -> str {
+fn event_of(op: Arith) -> str {
     match op {
-        "+" => "__add",
-        "-" => "__sub",
-        "*" => "__mul",
-        "/" => "__div",
-        "%" => "__mod",
-        "^" => "__pow",
-        _ => "__concat",
+        .Add => "__add",
+        .Sub => "__sub",
+        .Mul => "__mul",
+        .Div => "__div",
+        .Mod => "__mod",
+        .Pow => "__pow",
     }
 }
 
@@ -142,24 +149,21 @@ pub fn call_value(c: Chunk, mut vm: Vm, f: V, move args: Vec<V>) -> Vec<V> fails
     enter(mut vm)?
     defer { vm.depth -= 1 }
     match f {
-        .Native(name) => native(c, mut vm, name, args)?,
+        .Native(name) => native(c, mut vm, name, move args)?,
         .Func(id) => {
             let proto = vm.funcs[id].proto
             let parent = vm.funcs[id].scope
             let funcs = vm.funcs.len()
             let scope = open_scope(mut vm, parent)
-            for i in 0..c.protos[proto].params.len() {
-                declare(mut vm, scope, c.protos[proto].params[i], if i < args.len() { args[i].clone() } else { .Nil })
-            }
+            let params = c.protos[proto].params.view_of()
+            bind(mut vm, scope, params, mut args)
             if c.protos[proto].vararg {
-                for i in c.protos[proto].params.len()..args.len() { vm.scopes[scope].varargs.push(args[i].clone()) }
+                args.drop_front(std.num.min(params.len(), args.len()))
+                vm.scopes[scope].varargs = move args
             }
             let flow = exec_block(c, mut vm, scope, c.protos[proto].body)?
             close_scope(mut vm, scope, funcs)
-            match flow {
-                .Ret(values) => values.clone(),
-                _ => [],
-            }
+            if move flow is .Ret(values) { values } else { [] }
         }
         _ => {
             let mm = vm.meta(f, "__call")
@@ -186,16 +190,13 @@ fn eval_multi(c: Chunk, mut vm: Vm, scope: u64, e: u64) -> Vec<V> fails { LuaErr
             let target = eval(c, mut vm, scope, obj)?
             let func = index_value(c, mut vm, target, str_value(name))?
             let rest = eval_list(c, mut vm, scope, args)?
-            let values: Vec<V> = []
-            values.push(target.clone())
-            for v in rest { values.push(v.clone()) }
+            let values: Vec<V> = [target.clone()]
+            values.append_move(move rest)
             call_value(c, mut vm, func, move values)?
         }
         .Vararg => varargs(vm, scope),
         _ => {
-            let out: Vec<V> = []
-            out.push(eval(c, mut vm, scope, e)?)
-            out
+            [eval(c, mut vm, scope, e)?]
         }
     }
 }
@@ -205,7 +206,7 @@ fn eval_list(c: Chunk, mut vm: Vm, scope: u64, es: Vec<u64>) -> Vec<V> fails { L
     let out: Vec<V> = []
     for i in 0..es.len() {
         if i + 1 == es.len() {
-            for v in eval_multi(c, mut vm, scope, es[i])? { out.push(v.clone()) }
+            out.append_move(eval_multi(c, mut vm, scope, es[i])?)
         } else {
             out.push(eval(c, mut vm, scope, es[i])?)
         }
@@ -234,51 +235,57 @@ fn less(a: V, b: V, or_equal: bool) -> bool fails { LuaError } {
     fail err("attempt to compare $ta with $tb")
 }
 
-pub fn floor(x: f64) -> f64 {
-    let lim: f64 = 1.0e18
-    if !(x > 0.0 - lim && x < lim) { return x }
-    let n = x.to_i64().to_f64()
-    if n > x { n - 1.0 } else { n }
-}
-
-fn power_of(base: f64, exp: f64) -> f64 {
-    std.f64.pow(base, exp)
-}
-
-fn arithmetic(op: str, a: V, b: V) -> f64 fails { LuaError } {
-    let x = number_of(a, "perform arithmetic on")?
-    let y = number_of(b, "perform arithmetic on")?
+fn arithmetic(op: Arith, x: f64, y: f64) -> f64 {
     match op {
-        "+" => x + y,
-        "-" => x - y,
-        "*" => x * y,
-        "/" => x / y,
-        "%" => x - floor(x / y) * y,
-        "^" => power_of(x, y),
-        _ => fail err("unknown operator '$op'"),
+        .Add => x + y,
+        .Sub => x - y,
+        .Mul => x * y,
+        .Div => x / y,
+        .Mod => x - std.f64.floor(x / y) * y,
+        .Pow => std.f64.pow(x, y),
     }
 }
 
-fn binary_op(c: Chunk, mut vm: Vm, scope: u64, op: str, l: u64, r: u64) -> V fails { LuaError } {
+const ARITHMETIC: str = "perform arithmetic on"
+
+fn binary_op(c: Chunk, mut vm: Vm, scope: u64, op: BinOp, l: u64, r: u64) -> V fails { LuaError } {
     let a = eval(c, mut vm, scope, l)?
-    if op == "and" { return if truthy(a) { eval(c, mut vm, scope, r)? } else { a.clone() } }
-    if op == "or" { return if truthy(a) { a.clone() } else { eval(c, mut vm, scope, r)? } }
+    if (op == .And && !truthy(a)) || (op == .Or && truthy(a)) { return a }
     let b = eval(c, mut vm, scope, r)?
     match op {
-        "==" => .Bool(same(c, mut vm, a, b)?),
-        "~=" => .Bool(!same(c, mut vm, a, b)?),
-        "<" => .Bool(compare(c, mut vm, a, b, false)?),
-        "<=" => .Bool(compare(c, mut vm, a, b, true)?),
-        ">" => .Bool(compare(c, mut vm, b, a, false)?),
-        ">=" => .Bool(compare(c, mut vm, b, a, true)?),
-        ".." => {
+        .And | .Or => b,
+        .Eq => .Bool(same(c, mut vm, a, b)?),
+        .Ne => .Bool(!same(c, mut vm, a, b)?),
+        .Lt => .Bool(compare(c, mut vm, a, b, false)?),
+        .Le => .Bool(compare(c, mut vm, a, b, true)?),
+        .Gt => .Bool(compare(c, mut vm, b, a, false)?),
+        .Ge => .Bool(compare(c, mut vm, b, a, true)?),
+        .Concat => {
             if (a is .Table(_) || b is .Table(_)) && meta_binary(c, mut vm, "__concat", a, b)? is .Some(v) { return v }
             .Str(rdbx.concat(concat_part(a)?, concat_part(b)?))
         }
-        _ => {
-            if (to_number(a).is_none() || to_number(b).is_none()) && meta_binary(c, mut vm, event_of(op), a, b)? is .Some(v) { return v }
-            .Num(arithmetic(op, a, b)?)
+        .Math(m) => {
+            if (to_number(a).is_none() || to_number(b).is_none()) && meta_binary(c, mut vm, event_of(m), a, b)? is .Some(v) { return v }
+            .Num(arithmetic(m, number_of(a, ARITHMETIC)?, number_of(b, ARITHMETIC)?))
         }
+    }
+}
+
+fn unary_op(c: Chunk, mut vm: Vm, op: UnOp, v: V) -> V fails { LuaError } {
+    match op {
+        .Not => .Bool(!truthy(v)),
+        .Neg => {
+            if to_number(v).is_none() && meta_binary(c, mut vm, "__unm", v, v)? is .Some(r) { return r }
+            .Num(-number_of(v, ARITHMETIC)?)
+        }
+        .Len => match v {
+            .Str(s) => .Num(s.len().to_f64()),
+            .Table(t) => .Num(vm.tables[t].arr.len().to_f64()),
+            _ => {
+                let t = type_name(v)
+                fail err("attempt to get length of a $t value")
+            }
+        },
     }
 }
 
@@ -327,31 +334,17 @@ fn eval(c: Chunk, mut vm: Vm, scope: u64, e: u64) -> V fails { LuaError } {
         .Bin { op, l, r } => binary_op(c, mut vm, scope, op, l, r)?,
         .Un { op, e: inner } => {
             let v = eval(c, mut vm, scope, inner)?
-            if op == "not" {
-                .Bool(!truthy(v))
-            } else if op == "-" {
-                if to_number(v).is_none() && meta_binary(c, mut vm, "__unm", v, v)? is .Some(r) { return r }
-                .Num(0.0 - number_of(v, "perform arithmetic on")?)
-            } else {
-                match v {
-                    .Str(s) => .Num(s.len().to_f64()),
-                    .Table(t) => .Num(vm.tables[t].arr.len().to_f64()),
-                    _ => {
-                        let t = type_name(v)
-                        fail err("attempt to get length of a $t value")
-                    }
-                }
-            }
+            unary_op(c, mut vm, op, v)?
         }
     }
 }
 
 /// One loop body in its own scope with the loop variables bound.
-fn iteration(c: Chunk, mut vm: Vm, parent: u64, body: u64, names: Vec<str>, values: Vec<V>) -> Flow fails { LuaError } {
+fn iteration(c: Chunk, mut vm: Vm, parent: u64, body: u64, names: [str], move values: Vec<V>) -> Flow fails { LuaError } {
     tick(mut vm)?
     let funcs = vm.funcs.len()
     let scope = open_scope(mut vm, parent)
-    for i in 0..names.len() { declare(mut vm, scope, names[i], if i < values.len() { values[i].clone() } else { .Nil }) }
+    bind(mut vm, scope, names, mut values)
     let flow = exec_block(c, mut vm, scope, body)?
     close_scope(mut vm, scope, funcs)
     flow
@@ -360,7 +353,7 @@ fn iteration(c: Chunk, mut vm: Vm, parent: u64, body: u64, names: Vec<str>, valu
 fn assign(c: Chunk, mut vm: Vm, scope: u64, targets: Vec<u64>, exps: Vec<u64>) fails { LuaError } {
     let values = eval_list(c, mut vm, scope, exps)?
     for i in 0..targets.len() {
-        let v: V = if i < values.len() { values[i].clone() } else { .Nil }
+        let v = taken(mut values, i)
         match c.exps[targets[i]] {
             .Name(name) => {
                 if find(vm, scope, name) is .Some(slot) {
@@ -385,40 +378,27 @@ fn numeric_for(c: Chunk, mut vm: Vm, scope: u64, name: str, start: u64, stop: u6
     let by: f64 = 1.0
     if step != NONE { by = number_of(eval(c, mut vm, scope, step)?, "loop over")? }
     if by == 0.0 { fail err("'for' step is zero") }
-    let names: Vec<str> = []
-    names.push(name.clone())
     loop (i: f64 = from) {
-        if (by > 0.0 && i > to) || (by < 0.0 && i < to) { break Flow.Next }
-        let values: Vec<V> = []
-        values.push(.Num(i))
-        let flow = iteration(c, mut vm, scope, body, names, values)?
-        match flow {
-            .Next => {}
-            .Break => break Flow.Next,
-            .Ret(v) => break Flow.Ret(v.clone()),
-        }
+        if (by > 0.0 && i > to) || (by < 0.0 && i < to) { return .Next }
+        let flow = iteration(c, mut vm, scope, body, [name.clone()], [.Num(i)])?
+        if flow is .Break { return .Next }
+        if flow is .Ret(_) { return flow }
         continue(i + by)
     }
 }
 
 fn generic_for(c: Chunk, mut vm: Vm, scope: u64, names: Vec<str>, exps: Vec<u64>, body: u64) -> Flow fails { LuaError } {
     let init = eval_list(c, mut vm, scope, exps)?
-    let func: V = if init.len() > 0 { init[0].clone() } else { .Nil }
-    let state: V = if init.len() > 1 { init[1].clone() } else { .Nil }
-    let start: V = if init.len() > 2 { init[2].clone() } else { .Nil }
-    loop (control: V = start) {
-        let args: Vec<V> = []
-        args.push(state.clone())
-        args.push(control.clone())
-        let values = call_value(c, mut vm, func, move args)?
-        if values.len() == 0 || values[0] is .Nil { break Flow.Next }
-        let flow = iteration(c, mut vm, scope, body, names, values)?
-        match flow {
-            .Next => {}
-            .Break => break Flow.Next,
-            .Ret(v) => break Flow.Ret(v.clone()),
-        }
-        continue(values[0].clone())
+    let func = taken(mut init, 0)
+    let state = taken(mut init, 1)
+    loop (control: V = taken(mut init, 2)) {
+        let values = call_value(c, mut vm, func, [state.clone(), move control])?
+        if values.len() == 0 || values[0] is .Nil { return .Next }
+        let key = values[0].clone()
+        let flow = iteration(c, mut vm, scope, body, names, move values)?
+        if flow is .Break { return .Next }
+        if flow is .Ret(_) { return flow }
+        continue(move key)
     }
 }
 
@@ -428,7 +408,7 @@ fn exec_stat(c: Chunk, mut vm: Vm, scope: u64, s: u64) -> Flow fails { LuaError 
     match c.stats[s] {
         .Local { names, exps } => {
             let values = eval_list(c, mut vm, scope, exps)?
-            for i in 0..names.len() { declare(mut vm, scope, names[i], if i < values.len() { values[i].clone() } else { .Nil }) }
+            bind(mut vm, scope, names, mut values)
             .Next
         }
         .Assign { targets, exps } => {
@@ -449,13 +429,10 @@ fn exec_stat(c: Chunk, mut vm: Vm, scope: u64, s: u64) -> Flow fails { LuaError 
         .Do(body) => iteration(c, mut vm, scope, body, [], [])?,
         .While { cond, body } => {
             loop {
-                if !truthy(eval(c, mut vm, scope, cond)?) { break Flow.Next }
+                if !truthy(eval(c, mut vm, scope, cond)?) { return .Next }
                 let flow = iteration(c, mut vm, scope, body, [], [])?
-                match flow {
-                    .Next => {}
-                    .Break => break Flow.Next,
-                    .Ret(v) => break Flow.Ret(v.clone()),
-                }
+                if flow is .Break { return .Next }
+                if flow is .Ret(_) { return flow }
             }
         }
         .Repeat { body, cond } => {
@@ -464,12 +441,9 @@ fn exec_stat(c: Chunk, mut vm: Vm, scope: u64, s: u64) -> Flow fails { LuaError 
                 // `until` sees the locals of the body.
                 let inner = open_scope(mut vm, scope)
                 let flow = exec_block(c, mut vm, inner, body)?
-                match flow {
-                    .Next => {}
-                    .Break => break Flow.Next,
-                    .Ret(v) => break Flow.Ret(v.clone()),
-                }
-                if truthy(eval(c, mut vm, inner, cond)?) { break Flow.Next }
+                if flow is .Break { return .Next }
+                if flow is .Ret(_) { return flow }
+                if truthy(eval(c, mut vm, inner, cond)?) { return .Next }
             }
         }
         .Branch { conds, blocks, other } => {
@@ -488,10 +462,7 @@ fn exec_stat(c: Chunk, mut vm: Vm, scope: u64, s: u64) -> Flow fails { LuaError 
 fn exec_block(c: Chunk, mut vm: Vm, scope: u64, block: u64) -> Flow fails { LuaError } {
     for i in 0..c.blocks[block].len() {
         let flow = exec_stat(c, mut vm, scope, c.blocks[block][i])?
-        match flow {
-            .Next => {}
-            _ => return flow.clone(),
-        }
+        if !(flow is .Next) { return flow }
     }
     .Next
 }
@@ -499,9 +470,5 @@ fn exec_block(c: Chunk, mut vm: Vm, scope: u64, block: u64) -> Flow fails { LuaE
 /// Runs a parsed chunk as the main function; its first returned value.
 pub fn execute(c: Chunk, mut vm: Vm) -> V fails { LuaError } {
     let scope = open_scope(mut vm, NONE)
-    let flow = exec_block(c, mut vm, scope, c.main)?
-    match flow {
-        .Ret(values) => if values.len() == 0 { .Nil } else { values[0].clone() },
-        _ => .Nil,
-    }
+    if move exec_block(c, mut vm, scope, c.main)? is .Ret(values) { first(move values) } else { .Nil }
 }

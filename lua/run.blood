@@ -75,9 +75,7 @@ pub fn call_function(mut db: rdbx.Db, source: Vec<u8>, name: str, keys: Vec<Vec<
         let _ = execute(chunk, mut vm)?
         let callback: V = .Nil
         for r in vm.registered { if r.info.name == name { callback = r.callback.clone() } }
-        let args: Vec<V> = []
-        args.push(strings(mut vm, keys))
-        args.push(strings(mut vm, argv))
+        let args: Vec<V> = [strings(mut vm, keys), strings(mut vm, argv)]
         let values = call_value(chunk, mut vm, callback, move args)?
         to_reply(vm, if values.len() > 0 { values[0].clone() } else { .Nil }, 0)
     } catch {

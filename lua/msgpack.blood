@@ -44,16 +44,6 @@ fn map_value(mut vm: Vm, mut p: Pack, n: u64, depth: u64) -> V fails { LuaError 
     .Table(t)
 }
 
-/// Two's complement of an `n`-byte big-endian value.
-fn signed(v: u64, bits: u64) -> f64 {
-    let half: f64 = loop (i: u64 = 1, x: f64 = 1.0) {
-        if i >= bits { break x }
-        continue(i + 1, x * 2.0)
-    }
-    let f = v.to_f64()
-    if f >= half { f - half * 2.0 } else { f }
-}
-
 fn unpack_value(mut vm: Vm, mut p: Pack, depth: u64) -> V fails { LuaError } {
     if depth > 100 { fail err("too many nested values") }
     let c = take(mut p, 1)?
@@ -87,9 +77,9 @@ fn unpack_value(mut vm: Vm, mut p: Pack, depth: u64) -> V fails { LuaError } {
         205 => .Num(take(mut p, 2)?.to_f64()),
         206 => .Num(take(mut p, 4)?.to_f64()),
         207 => .Num(take(mut p, 8)?.to_f64()),
-        208 => .Num(signed(take(mut p, 1)?, 8)),
-        209 => .Num(signed(take(mut p, 2)?, 16)),
-        210 => .Num(signed(take(mut p, 4)?, 32)),
+        208 => .Num(take(mut p, 1)?.to_i8().to_f64()),
+        209 => .Num(take(mut p, 2)?.to_i16().to_f64()),
+        210 => .Num(take(mut p, 4)?.to_i32().to_f64()),
         211 => {
             let v = take(mut p, 8)?
             .Num(v.to_i64().to_f64())
@@ -114,8 +104,8 @@ fn unpack_value(mut vm: Vm, mut p: Pack, depth: u64) -> V fails { LuaError } {
     }
 }
 
-pub fn msgpack_unpack(mut vm: Vm, src: Vec<u8>) -> Vec<V> fails { LuaError } {
-    let p = Pack { src: src.clone(), at: 0 }
+pub fn msgpack_unpack(mut vm: Vm, move src: Vec<u8>) -> Vec<V> fails { LuaError } {
+    let p = Pack { src, at: 0 }
     let out: Vec<V> = []
     while p.at < p.src.len() { out.push(unpack_value(mut vm, mut p, 0)?) }
     out
@@ -136,10 +126,10 @@ fn pack_int(mut out: Vec<u8>, n: i64) {
         else { big_endian(mut out, 207, v, 8) }
     } else {
         let v = n.to_u64()
-        if n >= 0 - 32 { out.push(n.to_u8()) }
-        else if n >= 0 - 128 { big_endian(mut out, 208, v & 255, 1) }
-        else if n >= 0 - 32768 { big_endian(mut out, 209, v & 65535, 2) }
-        else if n >= 0 - 2_147_483_648 { big_endian(mut out, 210, v & 4_294_967_295, 4) }
+        if n >= -32 { out.push(n.to_u8()) }
+        else if n >= -128 { big_endian(mut out, 208, v & 255, 1) }
+        else if n >= -32768 { big_endian(mut out, 209, v & 65535, 2) }
+        else if n >= -2_147_483_648 { big_endian(mut out, 210, v & 4_294_967_295, 4) }
         else { big_endian(mut out, 211, v, 8) }
     }
 }
@@ -155,10 +145,9 @@ pub fn msgpack_pack(vm: Vm, v: V, mut out: Vec<u8>, depth: u64) fails { LuaError
         .Nil | .Null | .Func(_) | .Native(_) => out.push(192),
         .Bool(b) => out.push(if b { 195 } else { 194 }),
         .Num(x) => {
-            let lim: f64 = 1.0e18
-            if x == floor(x) && x > 0.0 - lim && x < lim {
+            if x == std.f64.floor(x) && x > -1.0e18 && x < 1.0e18 {
                 pack_int(mut out, x.to_i64())
-            } else if x == std.f32.from_bits(std.f32.to_bits(x.to_f32())).to_f64() {
+            } else if x == x.to_f32().to_f64() {
                 // lua-cmsgpack writes a lossless double as float32.
                 big_endian(mut out, 202, std.f32.to_bits(x.to_f32()).to_u64(), 4)
             } else {
@@ -171,7 +160,7 @@ pub fn msgpack_pack(vm: Vm, v: V, mut out: Vec<u8>, depth: u64) fails { LuaError
             else if n < 256 { big_endian(mut out, 217, n, 1) }
             else if n < 65536 { big_endian(mut out, 218, n, 2) }
             else { big_endian(mut out, 219, n, 4) }
-            for c in s { out.push(c) }
+            out.push_bytes(s)
         }
         .Table(t) => {
             // Deeper than this is written as nil, which also stops cycles.
