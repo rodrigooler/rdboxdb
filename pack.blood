@@ -35,10 +35,20 @@ pub fn Dict.new() -> Dict { Dict { data: [], ents: [], slots: [], dead: 0 } }
 
 pub fn Dict.len(d: Dict) -> u64 { d.ents.len() }
 
-priv fn read_len(d: Dict, at: u64) -> (u64, u64) {
-    let first = d.data[at]
+/// The length at `at` and where it ends.
+priv fn read_len(data: [u8], at: u64) -> (u64, u64) {
+    let first = data[at]
     if first < 255 { return (first.to_u64(), at + 1) }
-    (std.bytes.load_u32_le(d.data, at + 1).to_u64(), at + 5)
+    (std.bytes.load_u32_le(data, at + 1).to_u64(), at + 5)
+}
+
+/// Room for `more` bytes. A big arena grows in leaps, 256 KB, 16 MB, 128 MB: pages not written yet cost nothing,
+/// while each move to a bigger block leaves a dirty copy behind.
+priv fn make_room(mut data: Vec<u8>, more: u64) {
+    let have = data.cap()
+    if have < 32768 || have > 67_108_864 || data.len() + more <= have { return }
+    let want: u64 = if have < 262_144 { 262_144 } else if have < 16_777_216 { 16_777_216 } else { 134_217_728 }
+    data.reserve_u8(want - data.len())
 }
 
 priv fn write_len(mut out: Vec<u8>, n: u64) {
@@ -51,8 +61,8 @@ priv fn write_len(mut out: Vec<u8>, n: u64) {
 }
 
 priv fn record(d: Dict, i: u64) -> Record {
-    let klen = read_len(d, d.ents[i].to_u64())
-    let vlen = read_len(d, klen.1)
+    let klen = read_len(d.data, d.ents[i].to_u64())
+    let vlen = read_len(d.data, klen.1)
     let value = vlen.1 + klen.0
     Record { key: vlen.1, value, end: value + vlen.0 }
 }
@@ -71,21 +81,10 @@ pub fn Dict.key(d: Dict, i: u64) -> Vec<u8> { d.key_view(i).to_vec() }
 
 pub fn Dict.value(d: Dict, i: u64) -> Vec<u8> { d.value_view(i).to_vec() }
 
-/// The first eight value bytes as a number, without copying the value.
-pub fn Dict.value_u64(d: Dict, i: u64) -> u64 { std.bytes.load_u64_le(d.data, record(d, i).value) }
-
-pub fn Dict.set_u64(mut d: Dict, i: u64, x: u64) {
-    let at = record(d, i).value
-    d.data.put_u64_le(at, x)
-}
-
 pub fn Dict.value_len(d: Dict, i: u64) -> u64 {
     let r = record(d, i)
     r.end - r.value
 }
-
-/// Orders the key of entry `i` against `other`.
-pub fn Dict.key_cmp(d: Dict, i: u64, other: [u8]) -> Ordering { d.key_view(i).cmp(other) }
 
 priv fn key_is(d: Dict, i: u64, k: [u8]) -> bool { std.bytes.eq(d.key_view(i), k) }
 
@@ -200,6 +199,7 @@ priv fn unlink(mut d: Dict, at: u64) {
 
 priv fn write_record(mut d: Dict, k: [u8], v: [u8]) -> u32 {
     let at = d.data.len().to_u32()
+    make_room(mut d.data, k.len() + v.len() + 10)
     write_len(mut d.data, k.len())
     write_len(mut d.data, v.len())
     d.data.push_bytes(k)

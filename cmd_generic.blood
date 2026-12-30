@@ -100,7 +100,7 @@ priv fn encoding(mut db: Db, key: Vec<u8>) -> str {
         return if s.len() <= 128 && short(s.keys_view()) { "listpack" } else { "hashtable" }
     }
     if k == .ZSet && db.zsets.get_view(key) is .Some(z) {
-        return if z.len() <= 128 && short(z.scores.keys_view()) { "listpack" } else { "skiplist" }
+        return if z.len() <= 128 && !z.range(0, z.len()).any({ it => it.member.len() > 64 }) { "listpack" } else { "skiplist" }
     }
     "stream"
 }

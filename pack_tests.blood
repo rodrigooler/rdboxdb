@@ -47,7 +47,7 @@ test "ZSet keeps its order while leaves split, empty and merge" {
         let n = i * 387 % 1000
         z.put(k(n), (n / 2).to_f64())
     }
-    assert(z.leaves.len() > 1)
+    assert(z.big[0].leaves.len() > 1)
     for i in 0..1000 { assert(z.rank((i / 2).to_f64(), k(i)) == i) }
     assert(z.below(100.0, false) == 200)
     assert(z.below(100.0, true) == 202)
@@ -56,7 +56,7 @@ test "ZSet keeps its order while leaves split, empty and merge" {
     for i in 0..1000 { if i % 10 != 0 { assert(z.remove(k(i))) } }
     assert(!z.remove(k(1)))
     assert(z.len() == 100)
-    assert(z.leaves.len() < 5)
+    assert(z.big[0].leaves.len() < 5)
     let all = z.range(0, 100)
     assert(all.len() == 100)
     for i in 0..50 {
@@ -64,4 +64,18 @@ test "ZSet keeps its order while leaves split, empty and merge" {
         assert(all[50 + i].member == k(i * 10))
         assert(all[50 + i].score == (1000 + i * 10).to_f64())
     }
+}
+
+test "ZSet gives back every score it was given, whatever size it packs it to" {
+    let scores: Vec<f64> = [0.0, -0.0, 1.0, 255.0, 256.0, 65536.5, 1.7e12, 9007199254740991.0, 9007199254740992.0, -3.0, 1.0e300, std.f64.INFINITY, std.f64.NEG_INFINITY]
+    let z = ZSet.new()
+    // Each member takes every score in turn, so its record grows and shrinks, in a small set and in an indexed one.
+    for n in 1..40 {
+        for i in 0..scores.len() {
+            z.put(k(n), scores[i])
+            assert((z.score(k(n)) ?? 5.0).to_bits() == scores[i].to_bits())
+            assert(z.len() == n)
+        }
+    }
+    for i in 0..z.len() { assert(z.range(i, i + 1)[0].score == std.f64.NEG_INFINITY) }
 }
