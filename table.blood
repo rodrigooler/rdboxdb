@@ -1,0 +1,55 @@
+namespace rdbx
+
+/// A `Map<Vec<u8>, T>` with the same entry order whose keys are packed into one arena: a key costs its length
+/// and about ten bytes, not a heap block of its own.
+pub struct Table<T> {
+    priv names: Dict
+    /// The value of each entry of `names`.
+    priv items: Vec<T>
+}
+
+pub fn Table.new<T>() -> Table<T> { Table<T> { names: Dict.new(), items: [] } }
+
+pub fn Table.len<T>(t: Table<T>) -> u64 { t.items.len() }
+
+pub fn Table.index_of_opt<T>(t: Table<T>, k: [u8]) -> Option<u64> { t.names.index_of_opt(k) }
+
+pub fn Table.contains<T>(t: Table<T>, k: [u8]) -> bool { t.names.contains(k) }
+
+pub fn Table.get_view<T>(t: Table<T>, k: [u8]) -> Option<view T> {
+    if t.names.index_of_opt(k) is .Some(i) { t.items.get_view(i) } else { .None }
+}
+
+pub fn Table.get_cloned<T: std.Clone>(t: Table<T>, k: [u8]) -> Option<T> {
+    if t.names.index_of_opt(k) is .Some(i) { t.items.get_cloned(i) } else { .None }
+}
+
+/// The entry of `k`, which gets `init` when it is new.
+pub fn Table.ensure<T>(mut t: Table<T>, k: [u8], move init: T) -> u64 {
+    if t.names.index_of_opt(k) is .Some(i) { return i }
+    t.names.append(k, b"")
+    t.items.push(move init)
+    t.items.len() - 1
+}
+
+pub fn Table.insert<T>(mut t: Table<T>, k: [u8], move v: T) {
+    if t.names.index_of_opt(k) is .Some(i) {
+        t.items[i] = move v
+    } else {
+        t.names.append(k, b"")
+        t.items.push(move v)
+    }
+}
+
+/// The last entry moves into the hole.
+pub fn Table.remove<T>(mut t: Table<T>, k: [u8]) -> Option<T> {
+    let .Some(i) = t.names.index_of_opt(k) else { return .None }
+    let _ = t.names.remove(k)
+    (try t.items.swap_remove(i)).ok()
+}
+
+pub fn Table.keys<T>(t: Table<T>) -> Vec<Vec<u8>> { t.names.keys_view() }
+
+pub fn Table.values_view<T>(t: Table<T>) -> [T] { t.items.view_of() }
+
+pub fn Table.values_view_mut<T>(mut t: Table<T>) -> [T] { t.items.view_of_mut() }

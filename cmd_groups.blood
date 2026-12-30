@@ -134,9 +134,9 @@ priv fn group_command(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let id = if sub == "CREATE" || sub == "SETID" { id_of(mut db, key, a[4])? } else { FIRST_ID }
     db.dirty = true
     if sub == "CREATE" || sub == "DESTROY" {
-        let all = db.groups.take_or(key, Map.new())
+        let all = db.groups.remove(key) ?? Map.new()
         if sub == "CREATE" { all.insert(name.clone(), Group { last: id, read, pel: [], consumers: Map.new() }) } else { let _ = all.remove(name) }
-        db.groups.insert(key.clone(), move all)
+        db.groups.insert(key, move all)
         return if sub == "CREATE" { ok() } else { .Int(1) }
     }
     let at = group_slot(mut db, key, name)?
@@ -592,7 +592,7 @@ priv fn delete_refs(mut db: Db, a: Vec<Vec<u8>>, acking: bool) -> Reply fails { 
     if !exists { return .Array([.Int(-1) for _ in ids]) }
     let slot = db.open(a[1], .Stream)?
     let streams = db.streams.values_view_mut()
-    let at = db.groups.ensure(a[1].clone(), Map.new())
+    let at = db.groups.ensure(a[1], Map.new())
     let all = db.groups.values_view_mut()
     let own: Option<u64> = if acking { all[at].index_of_opt(a[2]) } else { .None }
     let groups = all[at].values_view_mut()

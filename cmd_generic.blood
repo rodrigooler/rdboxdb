@@ -252,7 +252,7 @@ priv fn generic_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails {
         "EXPIRETIME" | "PEXPIRETIME" => {
             if db.kind(a[1]) == .Missing {
                 .Int(-2)
-            } else if db.expires.lookup(a[1]) is .Some(at) {
+            } else if db.expires.get_cloned(a[1]) is .Some(at) {
                 .Int((if name == "EXPIRETIME" { (at + 500) / 1000 } else { at }).to_i64())
             } else {
                 .Int(-1)

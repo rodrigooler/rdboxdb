@@ -29,7 +29,7 @@ priv fn live_keys(mut db: Db, pattern: [u8]) -> Vec<Vec<u8>> {
 /// Sets the death time of an existing key; a time already past deletes it.
 priv fn expire_at(mut db: Db, key: Vec<u8>, at: i64, flag: str) -> Reply fails { CmdError } {
     if db.kind(key) == .Missing { return .Int(0) }
-    let old = db.expires.lookup(key)
+    let old = db.expires.get_cloned(key)
     if flag == "NX" && old.is_some() { return .Int(0) }
     if flag == "XX" && old.is_none() { return .Int(0) }
     if flag == "GT" && (old.is_none() || at <= (old ?? 0).to_i64()) { return .Int(0) }
@@ -38,7 +38,7 @@ priv fn expire_at(mut db: Db, key: Vec<u8>, at: i64, flag: str) -> Reply fails {
     if at <= db.now_ms.to_i64() {
         let _ = db.remove_key(key)
     } else {
-        let _ = db.expires.put(key.clone(), at.to_u64())
+        db.expires.insert(key, at.to_u64())
         db.touch(key)
         db.dirty = true
     }
@@ -76,7 +76,7 @@ priv fn keys_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cm
             need(a, 2)?
             if db.kind(a[1]) == .Missing {
                 .Int(-2)
-            } else if db.expires.lookup(a[1]) is .Some(at) {
+            } else if db.expires.get_cloned(a[1]) is .Some(at) {
                 let left = (at - db.now_ms).to_i64()
                 .Int(if name == "TTL" { (left + 500) / 1000 } else { left })
             } else {

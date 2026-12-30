@@ -24,9 +24,9 @@ priv fn deadline(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> Option<u64> {
 }
 
 priv fn set_deadline(mut db: Db, key: Vec<u8>, field: Vec<u8>, at: u64) {
-    let times = db.hexp.take_or(key, Map.new())
+    let times = db.hexp.remove(key) ?? Map.new()
     times.insert(field.clone(), at)
-    db.hexp.insert(key.clone(), move times)
+    db.hexp.insert(key, move times)
     db.touch(key)
     db.dirty = true
 }

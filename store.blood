@@ -92,20 +92,20 @@ priv struct Group {
 
 /// The keyspace of a database that is not selected.
 pub struct Space {
-    pub kinds: Map<Vec<u8>, Kind>
+    pub kinds: Table<Kind>
     pub strs: Dict
-    pub lists: Map<Vec<u8>, Rope>
-    pub hashes: Map<Vec<u8>, Dict>
-    pub sets: Map<Vec<u8>, Dict>
-    pub zsets: Map<Vec<u8>, ZSet>
-    pub streams: Map<Vec<u8>, Stream>
-    pub expires: Map<Vec<u8>, u64>
-    pub hexp: Map<Vec<u8>, Map<Vec<u8>, u64>>
-    pub groups: Map<Vec<u8>, Map<Vec<u8>, Group>>
+    pub lists: Table<Rope>
+    pub hashes: Table<Dict>
+    pub sets: Table<Dict>
+    pub zsets: Table<ZSet>
+    pub streams: Table<Stream>
+    pub expires: Table<u64>
+    pub hexp: Table<Map<Vec<u8>, u64>>
+    pub groups: Table<Map<Vec<u8>, Group>>
 }
 
 pub fn Space.new() -> Space {
-    Space { kinds: Map.new(), strs: Dict.new(), lists: Map.new(), hashes: Map.new(), sets: Map.new(), zsets: Map.new(), streams: Map.new(), expires: Map.new(), hexp: Map.new(), groups: Map.new() }
+    Space { kinds: Table.new(), strs: Dict.new(), lists: Table.new(), hashes: Table.new(), sets: Table.new(), zsets: Table.new(), streams: Table.new(), expires: Table.new(), hexp: Table.new(), groups: Table.new() }
 }
 
 priv enum Value {
@@ -135,22 +135,22 @@ priv const DATABASES: u64 = 16
 /// a key, except for strings, which are only in `strs` so their keys are stored once.
 // shortcut: unseeded maps, fine for a local test server that only trusted clients reach.
 pub struct Db {
-    pub kinds: Map<Vec<u8>, Kind>
+    pub kinds: Table<Kind>
     pub strs: Dict
-    pub lists: Map<Vec<u8>, Rope>
-    pub hashes: Map<Vec<u8>, Dict>
-    pub sets: Map<Vec<u8>, Dict>
-    pub zsets: Map<Vec<u8>, ZSet>
-    pub streams: Map<Vec<u8>, Stream>
+    pub lists: Table<Rope>
+    pub hashes: Table<Dict>
+    pub sets: Table<Dict>
+    pub zsets: Table<ZSet>
+    pub streams: Table<Stream>
     /// Wall-clock milliseconds at which a key dies.
-    pub expires: Map<Vec<u8>, u64>
+    pub expires: Table<u64>
     pub now_ms: u64
     /// Set by any write, so blocked clients are retried.
     pub dirty: bool
     /// Field expiry times of the hashes that have any.
-    pub hexp: Map<Vec<u8>, Map<Vec<u8>, u64>>
+    pub hexp: Table<Map<Vec<u8>, u64>>
     /// Consumer groups of every stream.
-    pub groups: Map<Vec<u8>, Map<Vec<u8>, Group>>
+    pub groups: Table<Map<Vec<u8>, Group>>
     pub pubsub: PubSub
     pub index: u64
     pub spaces: Map<u64, Space>
@@ -168,7 +168,7 @@ pub struct Db {
 }
 
 pub fn Db.new() -> Db {
-    Db { kinds: Map.new(), strs: Dict.new(), lists: Map.new(), hashes: Map.new(), sets: Map.new(), zsets: Map.new(), streams: Map.new(), expires: Map.new(), now_ms: 0, dirty: false, pubsub: PubSub.new(), hexp: Map.new(), groups: Map.new(), index: 0, spaces: Map.new(), watchers: Map.new(), broken: Set.new(), password: [], libraries: Map.new(), arity: command_table(), stop: false, seed: 2463534242 }
+    Db { kinds: Table.new(), strs: Dict.new(), lists: Table.new(), hashes: Table.new(), sets: Table.new(), zsets: Table.new(), streams: Table.new(), expires: Table.new(), now_ms: 0, dirty: false, pubsub: PubSub.new(), hexp: Table.new(), groups: Table.new(), index: 0, spaces: Map.new(), watchers: Map.new(), broken: Set.new(), password: [], libraries: Map.new(), arity: command_table(), stop: false, seed: 2463534242 }
 }
 
 pub fn Db.remove_key(mut db: Db, key: Vec<u8>) -> bool {
@@ -210,7 +210,7 @@ priv fn Db.remove_other(mut db: Db, key: Vec<u8>) -> bool {
 
 /// The type at `key`, dropping it first when its time has passed.
 pub fn Db.kind(mut db: Db, key: Vec<u8>) -> Kind {
-    if db.expires.lookup(key) is .Some(at) && at <= db.now_ms {
+    if db.expires.get_cloned(key) is .Some(at) && at <= db.now_ms {
         let _ = db.remove_key(key)
         return .Missing
     }
@@ -220,7 +220,7 @@ pub fn Db.kind(mut db: Db, key: Vec<u8>) -> Kind {
 
 /// The type at `key`, expired or not.
 priv fn Db.stored_kind(db: Db, key: Vec<u8>) -> Kind {
-    db.kinds.lookup(key) ?? (if db.strs.contains(key) { .Str } else { .Missing })
+    db.kinds.get_cloned(key) ?? (if db.strs.contains(key) { .Str } else { .Missing })
 }
 
 /// Keys in the current database, expired ones included.
@@ -298,7 +298,7 @@ pub fn Db.take(mut db: Db, key: Vec<u8>) -> Option<Item> {
         .ZSet => .ZSet(db.zsets.remove(key) ?? ZSet.new()),
         .Stream => .Stream(db.streams.remove(key) ?? Stream.new(), db.groups.remove(key) ?? Map.new()),
     }
-    let expires = db.expires.lookup(key)
+    let expires = db.expires.get_cloned(key)
     let _ = db.remove_key(key)
     .Some(Item { value, expires })
 }
@@ -314,7 +314,7 @@ pub fn Db.copy_of(mut db: Db, key: Vec<u8>) -> Option<Item> {
         .ZSet => .ZSet(db.zsets.get_cloned(key) ?? ZSet.new()),
         .Stream => .Stream(db.streams.get_cloned(key) ?? Stream.new(), db.groups.get_cloned(key) ?? Map.new()),
     }
-    .Some(Item { value, expires: db.expires.lookup(key) })
+    .Some(Item { value, expires: db.expires.get_cloned(key) })
 }
 
 /// Stores `item` at `key`, replacing what was there.
@@ -323,22 +323,22 @@ pub fn Db.place(mut db: Db, key: Vec<u8>, move item: Item) {
     let Item { value, expires } = move item
     let kind: Kind = match move value {
         .Str(s) => { db.strs.insert(key, s); .Str }
-        .List(l) => { db.lists.insert(key.clone(), move l); .List }
+        .List(l) => { db.lists.insert(key, move l); .List }
         .Hash(h, times) => {
-            db.hashes.insert(key.clone(), move h)
-            if times.len() > 0 { db.hexp.insert(key.clone(), move times) }
+            db.hashes.insert(key, move h)
+            if times.len() > 0 { db.hexp.insert(key, move times) }
             .Hash
         }
-        .Set(s) => { db.sets.insert(key.clone(), move s); .Set }
-        .ZSet(z) => { db.zsets.insert(key.clone(), move z); .ZSet }
+        .Set(s) => { db.sets.insert(key, move s); .Set }
+        .ZSet(z) => { db.zsets.insert(key, move z); .ZSet }
         .Stream(s, groups) => {
-            db.streams.insert(key.clone(), move s)
-            db.groups.insert(key.clone(), move groups)
+            db.streams.insert(key, move s)
+            db.groups.insert(key, move groups)
             .Stream
         }
     }
-    if kind != .Str { db.kinds.insert(key.clone(), kind) }
-    if expires is .Some(at) { db.expires.insert(key.clone(), at) }
+    if kind != .Str { db.kinds.insert(key, kind) }
+    if expires is .Some(at) { db.expires.insert(key, at) }
     db.touch(key)
     db.dirty = true
 }
@@ -357,17 +357,17 @@ priv fn wrong_type() -> CmdError { CmdError { msg: "WRONGTYPE Operation against 
 
 /// Creates the container at `key` when missing and returns its slot in that type's map.
 pub fn Db.open(mut db: Db, key: Vec<u8>, want: Kind) -> u64 fails { CmdError } requires want != .Missing && want != .Str {
-    if !db.expect(key, want)? { db.kinds.insert(key.clone(), want) }
+    if !db.expect(key, want)? { db.kinds.insert(key, want) }
     db.dirty = true
     db.touch(key)
     match want {
-        .List => db.lists.ensure(key.clone(), Rope.new()),
-        .Hash => db.hashes.ensure(key.clone(), Dict.new()),
-        .Set => db.sets.ensure(key.clone(), Dict.new()),
-        .ZSet => db.zsets.ensure(key.clone(), ZSet.new()),
+        .List => db.lists.ensure(key, Rope.new()),
+        .Hash => db.hashes.ensure(key, Dict.new()),
+        .Set => db.sets.ensure(key, Dict.new()),
+        .ZSet => db.zsets.ensure(key, ZSet.new()),
         .Stream => {
-            let _ = db.groups.ensure(key.clone(), Map.new())
-            db.streams.ensure(key.clone(), Stream.new())
+            let _ = db.groups.ensure(key, Map.new())
+            db.streams.ensure(key, Stream.new())
         }
         .Missing | .Str => 0,
     }
@@ -375,7 +375,7 @@ pub fn Db.open(mut db: Db, key: Vec<u8>, want: Kind) -> u64 fails { CmdError } r
 
 /// Redis deletes a container that becomes empty (streams stay).
 pub fn Db.drop_if_empty(mut db: Db, key: Vec<u8>) {
-    let empty = match db.kinds.lookup(key) ?? .Missing {
+    let empty = match db.kinds.get_cloned(key) ?? .Missing {
         .List => db.lists.get_view(key) is .Some(v) && v.len() == 0,
         .Hash => db.hashes.get_view(key) is .Some(v) && v.len() == 0,
         .Set => db.sets.get_view(key) is .Some(v) && v.len() == 0,

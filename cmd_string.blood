@@ -49,10 +49,10 @@ priv fn set_with_options(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError 
     if (nx && exists) || (xx && !exists) || (condition != "" && !holds(mut db, a[1], condition, expected)?) {
         return if want_old { value_reply(move old) } else { .Nil }
     }
-    let previous = db.expires.lookup(a[1])
+    let previous = db.expires.get_cloned(a[1])
     db.set_string(a[1], a[2])
-    if keep && previous is .Some(ms) { db.expires.insert(a[1].clone(), ms) }
-    if at is .Some(ms) { db.expires.insert(a[1].clone(), ms) }
+    if keep && previous is .Some(ms) { db.expires.insert(a[1], ms) }
+    if at is .Some(ms) { db.expires.insert(a[1], ms) }
     if want_old { value_reply(move old) } else { ok() }
 }
 
@@ -105,10 +105,10 @@ priv fn multi_set(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     }
     loop (i: u64 = 2) {
         if i >= end { break }
-        let previous = db.expires.lookup(a[i])
+        let previous = db.expires.get_cloned(a[i])
         db.set_string(a[i], a[i + 1])
-        if keep && previous is .Some(ms) { db.expires.insert(a[i].clone(), ms) }
-        if at is .Some(ms) { db.expires.insert(a[i].clone(), ms) }
+        if keep && previous is .Some(ms) { db.expires.insert(a[i], ms) }
+        if at is .Some(ms) { db.expires.insert(a[i], ms) }
         continue(i + 2)
     }
     .Int(1)
@@ -146,7 +146,7 @@ priv fn string_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { 
             need(a, 4)?
             let at = if name == "SETEX" { death_time("EX", a[2], db.now_ms, "setex")? } else { death_time("PX", a[2], db.now_ms, "psetex")? }
             db.set_string(key, a[3])
-            db.expires.insert(key.clone(), at)
+            db.expires.insert(key, at)
             ok()
         }
         "SETNX" => {
