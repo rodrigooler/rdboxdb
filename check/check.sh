@@ -26,11 +26,13 @@ for p in $real $ours; do
 done
 # A marker before each command says which reply differs. Redis parses these three with long double, which
 # holds 1e400 on Linux and not on macOS; rdboxdb refuses it everywhere, so Linux skips them.
-awk -v os="$(uname)" -v dump="$(cat "$here/dump.script")" '
+# On x86_64 Redis also converts out-of-range Lua numbers to integers differently; rdboxdb does it the ARM way.
+awk -v os="$(uname)" -v cpu="$(uname -m)" -v dump="$(cat "$here/dump.script")" '
     $0 == "" || /^# / { next }
     { name = tolower($1); gsub(/"/, "", name) }
     $1 == "#dump" { name = "dump"; $0 = "eval \"" dump "\" 0" }
     os == "Linux" && name ~ /^(incrbyfloat|hincrbyfloat|brpop)$/ && / 1e400/ { next }
+    cpu == "x86_64" && (/\047%x\047, -1\)/ || /sub\(\047abc\047, -1e19/) { next }
     { n++; print "echo \"@@" n " " name "\""; print }
 ' "$here/commands.txt" "$here"/cases/*.txt >"$tmp/in"
 normalize() {
