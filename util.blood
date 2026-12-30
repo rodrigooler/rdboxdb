@@ -2,22 +2,7 @@ namespace rdbx
 
 pub fn text(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
 
-pub fn upper(b: [u8]) -> str {
-    // Command names and options fit in a `str` without allocating.
-    if b.len() <= 23 {
-        let fixed: [u8; 23] = [0; 23]
-        for i in 0..b.len() { fixed[i] = if b[i] >= 'a' && b[i] <= 'z' { b[i] - 32 } else { b[i] } }
-        return text(fixed[0..b.len()])
-    }
-    let out: Vec<u8> = Vec.with_capacity(b.len())
-    for c in b {
-        let lo: u8 = 'a'
-        let hi: u8 = 'z'
-        let gap: u8 = 'a' - 'A'
-        if c >= lo && c <= hi { out.push(c - gap) } else { out.push(c) }
-    }
-    text(out)
-}
+pub fn upper(b: [u8]) -> str { std.text.ascii_upper_str(text(b)) }
 
 pub fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
 
@@ -33,15 +18,41 @@ pub fn not_int() -> CmdError { CmdError { msg: "ERR value is not an integer or o
 pub fn syntax() -> CmdError { CmdError { msg: "ERR syntax error" } }
 
 pub fn int(b: [u8]) -> i64 fails { CmdError } {
-    try { std.num.parse_i64_bytes(b)? } catch { _ => fail not_int() }
+    try { std.num.parse_i64_bytes(b)? } catch { std.Malformed { .. } | std.Overflow { .. } => fail not_int() }
+}
+
+/// An integer the command may negate, so the lowest one is refused.
+pub fn signed_count(b: [u8]) -> i64 fails { CmdError } {
+    let n = int(b)?
+    if n == std.i64.MIN { fail CmdError { msg: "ERR value is out of range, value must between -9223372036854775807 and 9223372036854775807" } }
+    n
 }
 
 pub fn float(b: [u8]) -> f64 fails { CmdError } {
-    if b.len() > 0 && b[0] >= '0' && b[0] <= '9' { return try { std.num.parse_f64_bytes(b)? } catch { _ => fail CmdError { msg: "ERR value is not a valid float" } } }
-    let s = upper(b)
-    if s == "+INF" || s == "INF" { return std.f64.INFINITY }
-    if s == "-INF" { return std.f64.NEG_INFINITY }
-    try { std.num.parse_f64_bytes(b)? } catch { _ => fail CmdError { msg: "ERR value is not a valid float" } }
+    let bad = CmdError { msg: "ERR value is not a valid float" }
+    let x = try { std.num.parse_f64_bytes(b)? } catch { std.Malformed { .. } => fail bad }
+    // Only a spelled-out `inf` may be infinite, not `1e400`.
+    if std.f64.is_nan(x) || (std.f64.is_infinite(x) && std.text.is_ascii_digit(b[b.len() - 1])) { fail bad }
+    x
+}
+
+/// The time `n` units of `unit` ms after `from`, which is 0 for an absolute time.
+pub fn time_after(n: i64, unit: i64, from: u64, name: str) -> i64 fails { CmdError } {
+    try { n.checked_mul(unit)?.checked_add(from.to_i64())? } catch { std.Overflow { .. } => fail bad_expire(name) }
+}
+
+pub fn bad_expire(name: str) -> CmdError { CmdError { msg: "ERR invalid expire time in '$name' command" } }
+
+/// The death time an `EX|PX|EXAT|PXAT n` option asks for; any other option is a syntax error.
+pub fn death_time(opt: str, b: [u8], now: u64, name: str) -> u64 fails { CmdError } {
+    let unit: i64 = match opt {
+        "EX" | "EXAT" => 1000,
+        "PX" | "PXAT" => 1,
+        _ => fail syntax(),
+    }
+    let n = int(b)?
+    if n <= 0 { fail bad_expire(name) }
+    time_after(n, unit, if opt.ends_with("AT") { 0 } else { now }, name)?.to_u64()
 }
 
 /// A number as Redis and Lua print it: integers without a fraction, `inf` for infinities.
@@ -86,42 +97,47 @@ pub fn bulks(move items: Vec<Vec<u8>>) -> Reply { .Array(bulk_list(move items)) 
 
 pub fn ok() -> Reply { .Status("OK") }
 
-/// Redis `KEYS`/`SCAN MATCH` globbing.
+/// Where the pattern item at `p[i]` ends, when it matches `c`.
+fn glob_item(p: [u8], i: u64, c: u8) -> Option<u64> {
+    if p[i] == '?' { return .Some(i + 1) }
+    if p[i] != '[' {
+        let at = if p[i] == '\\' && i + 1 < p.len() { i + 1 } else { i }
+        return if p[at] == c { .Some(at + 1) } else { .None }
+    }
+    let negate = i + 1 < p.len() && p[i + 1] == '^'
+    let found = false
+    let end = loop (k: u64 = if negate { i + 2 } else { i + 1 }) {
+        if k >= p.len() || p[k] == ']' { break k }
+        if k + 2 < p.len() && p[k + 1] == '-' && p[k + 2] != ']' {
+            if c >= p[k] && c <= p[k + 2] { found = true }
+            continue(k + 3)
+        }
+        if p[k] == c { found = true }
+        continue(k + 1)
+    }
+    if found == negate { .None } else { .Some(std.num.min(end + 1, p.len())) }
+}
+
+/// Redis `KEYS`/`SCAN MATCH` globbing. Only the last `*` seen is ever tried again, so the cost is at most `p * s`.
 pub fn glob(p: [u8], s: [u8]) -> bool {
-    if p.len() == 0 { return s.len() == 0 }
-    let star: u8 = '*'
-    let any: u8 = '?'
-    let esc: u8 = '\\'
-    let open: u8 = '['
-    let close: u8 = ']'
-    let c = p[0]
-    if c == star {
-        for i in 0..=s.len() {
-            if glob(p[1..], s[i..]) { return true }
+    let i: u64 = 0
+    let j: u64 = 0
+    // Where to go on after the last `*`: in the pattern, and in `s` if it takes one byte more.
+    let star: Option<(u64, u64)> = .None
+    while j < s.len() {
+        if i < p.len() && p[i] == '*' {
+            i += 1
+            star = .Some((i, j + 1))
+        } else if i < p.len() && glob_item(p, i, s[j]) is .Some(next) {
+            i = next
+            j += 1
+        } else {
+            let .Some(again) = star else { return false }
+            i = again.0
+            j = again.1
+            star = .Some((i, j + 1))
         }
-        return false
     }
-    if s.len() == 0 { return false }
-    if c == any { return glob(p[1..], s[1..]) }
-    if c == open {
-        let caret: u8 = '^'
-        let dash: u8 = '-'
-        let negate = p.len() > 1 && p[1] == caret
-        let found = false
-        let start: u64 = if negate { 2 } else { 1 }
-        let at = loop (i: u64 = start) {
-            if i >= p.len() || p[i] == close { break i }
-            if i + 2 < p.len() && p[i + 1] == dash && p[i + 2] != close {
-                if s[0] >= p[i] && s[0] <= p[i + 2] { found = true }
-                continue(i + 3)
-            }
-            if p[i] == s[0] { found = true }
-            continue(i + 1)
-        }
-        if found == negate { return false }
-        let rest = if at < p.len() { at + 1 } else { at }
-        return glob(p[rest..], s[1..])
-    }
-    let lit = if c == esc && p.len() > 1 { 1 } else { 0 }
-    p[lit] == s[0] && glob(p[lit + 1..], s[1..])
+    while i < p.len() && p[i] == '*' { i += 1 }
+    i == p.len()
 }

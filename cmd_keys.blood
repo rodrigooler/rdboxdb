@@ -64,8 +64,7 @@ pub fn keys_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             need(a, 3)?
             let n = int(a[2])?
             let flag = if a.len() > 3 { upper(a[3]) } else { "" }
-            let ms: i64 = if name.starts_with("P") { n } else { n * 1000 }
-            let at = if name.ends_with("AT") { ms } else { db.now_ms.to_i64() + ms }
+            let at = time_after(n, if name.starts_with("P") { 1 } else { 1000 }, if name.ends_with("AT") { 0 } else { db.now_ms }, std.text.lower(name))?
             expire_at(mut db, a[1], at, flag)?
         }
         "TTL" | "PTTL" => {
@@ -92,22 +91,12 @@ pub fn keys_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
         "SCAN" => {
             need(a, 2)?
             // Everything in one page: the cursor returned is always 0.
-            let pattern = bytes("*")
-            let want = ""
-            loop (i: u64 = 2) {
-                if i >= a.len() { break }
-                let opt = upper(a[i])
-                if i + 1 >= a.len() { fail syntax() }
-                if opt == "MATCH" { pattern = a[i + 1].clone() } else if opt == "TYPE" { want = text(a[i + 1]) } else if opt != "COUNT" { fail syntax() }
-                continue(i + 2)
+            let opts = scan_options(a, 1)?
+            let out: Vec<Reply> = []
+            for k in live_keys(mut db, opts.pattern) {
+                if opts.kind == "" || type_name(db.kind(k)) == opts.kind { out.push(.Bulk(k.clone())) }
             }
-            let found = live_keys(mut db, pattern)
-            let out: Vec<Vec<u8>> = []
-            for k in found { if want == "" || type_name(db.kind(k)) == want { out.push(k.clone()) } }
-            let page: Vec<Reply> = []
-            page.push(.Bulk(bytes("0")))
-            page.push(bulks(move out))
-            .Array(page)
+            scan_page(move out)
         }
         "DBSIZE" => {
             let dead: u64 = 0

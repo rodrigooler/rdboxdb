@@ -357,7 +357,7 @@ fn request(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>, mut args: Ve
         if got is .Block(ms) {
             pin_stream_ids(mut db, mut args)
             c.waiting = true
-            c.deadline = if ms == 0 { 0 } else { db.now_ms + ms }
+            c.deadline = if ms == 0 { 0 } else { db.now_ms.saturating_add(ms) }
             c.parked = std.mem.take(mut args)
             .Many([])
         } else {
@@ -673,7 +673,8 @@ pub fn serve(port: u16, move password: Vec<u8>) needs { std.sys.Net, std.sys.Pol
     loop (turn: u64 = 0) {
         let now = wall_ms()
         let timeout: Option<u64> = if s.next_deadline() is .Some(at) {
-            .Some(if at > now { (at - now) * 1_000_000 } else { 0 })
+            // The poller may wake early; the loop then waits again.
+            .Some(std.num.min(at.saturating_sub(now), 3_600_000) * 1_000_000)
         } else {
             .None
         }

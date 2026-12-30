@@ -69,7 +69,7 @@ fn estimate(s: Stream, id: Id) -> i64 {
 fn lag(s: Stream, g: Group) -> Reply {
     if s.added == 0 { return .Int(0) }
     let last = Id { ms: g.last_ms, seq: g.last_seq }
-    if g.read >= 0 && !holes(s, last) { return .Int(s.added.to_i64() - g.read) }
+    if g.read >= 0 && !holes(s, last) { return .Int(s.added.to_i64().saturating_sub(g.read)) }
     let read = estimate(s, last)
     if read < 0 { .Nil } else { .Int(s.added.to_i64() - read) }
 }
@@ -228,7 +228,7 @@ fn deliver(mut g: Group, s: Stream, consumer: Vec<u8>, since: Option<Id>, count:
             let id = Id { ms: g.pel[i].ms, seq: g.pel[i].seq }
             if entry_at(s, id) is .Some(e) {
                 g.pel[i].at = now
-                g.pel[i].count += 1
+                g.pel[i].count = g.pel[i].count.saturating_add(1)
                 out.push(entry_reply(e))
             } else {
                 out.push(missing_entry(id))
@@ -240,7 +240,7 @@ fn deliver(mut g: Group, s: Stream, consumer: Vec<u8>, since: Option<Id>, count:
     for k in 0..std.num.min(s.entries.len() - start, count) {
         if s.entries.get(start + k) is .Some(view) {
             let e = view.to_owned()
-            if g.read >= 0 && !holes(s, Id { ms: g.last_ms, seq: g.last_seq }) { g.read += 1 }
+            if g.read >= 0 && !holes(s, Id { ms: g.last_ms, seq: g.last_seq }) { g.read = g.read.saturating_add(1) }
             else if s.added > 0 { g.read = estimate(s, Id { ms: e.ms, seq: e.seq }) }
             g.last_ms = e.ms
             g.last_seq = e.seq
@@ -270,8 +270,7 @@ fn read_group(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         let n = int(a[i + 1])?
         if opt == "COUNT" { count = if n <= 0 { std.u64.MAX } else { n.to_u64() } }
         else if opt == "BLOCK" {
-            if n < 0 { fail CmdError { msg: "ERR timeout is negative" } }
-            block = .Some(n.to_u64())
+            block = .Some(block_ms(n, db.now_ms)?)
         }
         else { fail syntax() }
         continue(i + 2)
@@ -374,11 +373,12 @@ fn pending(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         if count <= 0 || out.len().to_i64() >= count { break }
         if after(lo.ms, lo.seq, p.ms, p.seq) || after(p.ms, p.seq, hi.ms, hi.seq) { continue }
         if a.len() == at + 4 && p.consumer != a[at + 3] { continue }
-        if db.now_ms - p.at < idle { continue }
+        let quiet = db.now_ms.saturating_sub(p.at)
+        if quiet < idle { continue }
         let row: Vec<Reply> = []
         row.push(.Bulk(id_text(p.ms, p.seq)))
         row.push(.Bulk(p.consumer.clone()))
-        row.push(.Int((db.now_ms - p.at).to_i64()))
+        row.push(.Int(quiet.to_i64()))
         row.push(.Int(p.count.to_i64()))
         out.push(.Array(row))
     }
@@ -401,7 +401,7 @@ fn claim_one(mut g: Group, s: Stream, id: Id, consumer: Vec<u8>, c: Claim, now: 
             pel_remove(mut g.pel, at)
             return .None
         }
-        if now - g.pel[at].at < c.min_idle { return .None }
+        if now.saturating_sub(g.pel[at].at) < c.min_idle { return .None }
     } else {
         if !c.force || entry.is_none() { return .None }
         pel_insert(mut g.pel, Pending { ms: id.ms, seq: id.seq, consumer: consumer.clone(), at: now, count: 1 })
@@ -409,7 +409,7 @@ fn claim_one(mut g: Group, s: Stream, id: Id, consumer: Vec<u8>, c: Claim, now: 
     if pel_find(g.pel, id) is .Some(at) {
         g.pel[at].consumer = consumer.clone()
         g.pel[at].at = c.at
-        if c.retry is .Some(n) { g.pel[at].count = n } else if !c.justid { g.pel[at].count += 1 }
+        if c.retry is .Some(n) { g.pel[at].count = n } else if !c.justid { g.pel[at].count = g.pel[at].count.saturating_add(1) }
     }
     if c.justid { return Option<Reply>.Some(.Bulk(id_text(id.ms, id.seq))) }
     if entry is .Some(e) { return Option<Reply>.Some(entry_reply(e)) }
@@ -555,8 +555,8 @@ fn info_consumers(mut db: Db, key: Vec<u8>, name: Vec<u8>) -> Reply fails { CmdE
             let row: Vec<Reply> = []
             named(mut row, "name", .Bulk(c.clone()))
             named(mut row, "pending", .Int(pending_of(g, c).to_i64()))
-            named(mut row, "idle", .Int((db.now_ms - info.seen).to_i64()))
-            named(mut row, "inactive", .Int(if info.active is .Some(at) { (db.now_ms - at).to_i64() } else { 0 - 1 }))
+            named(mut row, "idle", .Int(db.now_ms.saturating_sub(info.seen).to_i64()))
+            named(mut row, "inactive", .Int(if info.active is .Some(at) { db.now_ms.saturating_sub(at).to_i64() } else { 0 - 1 }))
             out.push(.Map(row))
         }
     }

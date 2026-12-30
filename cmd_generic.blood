@@ -215,8 +215,8 @@ fn sort(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         }
     }
     let n = ranked.len().to_i64()
-    let from = std.num.min(std.num.max(offset, 0), n)
-    let to = if count < 0 { n } else { std.num.min(from + count, n) }
+    let from = std.num.clamp(offset, 0, n)
+    let to = if count < 0 { n } else { from + std.num.min(count, n - from) }
     let out: Vec<Reply> = []
     let stored = Rope.new()
     for k in from..to {

@@ -90,7 +90,7 @@ pub fn set_extra_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails 
         }
         "SRANDMEMBER" => {
             if a.len() > 3 { fail syntax() }
-            let count: i64 = if a.len() > 2 { int(a[2])? } else { 1 }
+            let count: i64 = if a.len() > 2 { signed_count(a[2])? } else { 1 }
             let names: Vec<Vec<u8>> = []
             let found = members(mut db, a[1])?
             for m in found.keys_view() { names.push(m.clone()) }

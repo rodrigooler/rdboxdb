@@ -1,0 +1,173 @@
+# Numbers at the edge of their type, deep recursion and patterns that explode: every reply, never a crash or a hang.
+flushall
+set k v
+expire k 9223372036854775807
+expireat k 9223372036854775807
+pexpire k 9223372036854775807
+pexpireat k 9223372036854775807
+expire k -9223372036854775808
+expire k -9223372036854775807
+pexpire k -9223372036854775808
+exists k
+set k v
+expire k 9223372036854775
+set k v ex 9223372036854775807
+set k v px 9223372036854775807
+set k v exat 9223372036854775807
+set k v ex 0
+msetex 1 k v ex 9223372036854775807
+msetex 1 k v exat 9223372036854775807
+setex k 9223372036854775807 v
+psetex k 9223372036854775807 v
+psetex k 0 v
+getex k ex 9223372036854775807
+getex k px 9223372036854775807
+getex k exat 9223372036854775807
+restore r 9223372036854775807 x
+ttl k
+set n 5
+decrby n -9223372036854775808
+decrby n 9223372036854775807
+incrby n -9223372036854775807
+incrby n 9223372036854775807
+incrby n 9223372036854775807
+incrbyfloat n 1e400
+incrbyfloat n nan
+incrbyfloat n inf
+hset h f 1
+hincrby h f 9223372036854775807
+hincrbyfloat h f 1e400
+hincrbyfloat h f nan
+hincrbyfloat h f inf
+hsetex k2 fields 18446744073709551615 f v
+hsetex k2 fields 9223372036854775807 f v
+hgetex h fields 18446744073709551615 f
+httl h fields 9223372036854775807 f
+hexpire h 9223372036854775807 fields 1 f
+hpexpire h 9223372036854775807 fields 1 f
+rpush l x y x
+lrem l -9223372036854775808 x
+lrem l -9223372036854775807 x
+rpush l x
+lpos l x rank -9223372036854775808
+lpos l x rank 9223372036854775807
+lpos l x rank -9223372036854775807
+lpos l x count 9223372036854775807 maxlen 9223372036854775807
+lrange l -9223372036854775808 9223372036854775807
+lrange l 9223372036854775807 -9223372036854775808
+lindex l -9223372036854775808
+lindex l 9223372036854775807
+lset l -9223372036854775808 x
+lset l 9223372036854775807 x
+ltrim l -9223372036854775808 9223372036854775807
+lpop l 9223372036854775807
+lpop l -9223372036854775808
+rpush l 3 1 2
+sort l limit 1 9223372036854775807
+sort l limit 9223372036854775807 1
+sort l limit -9223372036854775808 9223372036854775807
+sort l limit 1 -9223372036854775808
+sort l limit -5 2
+getrange k -9223372036854775808 9223372036854775807
+getrange k 9223372036854775807 -9223372036854775808
+bitcount k -9223372036854775808 9223372036854775807
+bitpos k 1 -9223372036854775808 9223372036854775807
+setrange k 9223372036854775807 x
+setbit k 9223372036854775807 1
+bitfield k set i64 0 -9223372036854775808 incrby i64 0 -1 overflow sat incrby i64 0 -1 overflow fail incrby i64 0 -1
+bitfield k get u8 #18446744073709551615
+bitfield k get u63 #9223372036854775807
+spop s 9223372036854775807
+srandmember s -9223372036854775808
+sadd s a
+srandmember s -9223372036854775808
+srandmember s 9223372036854775807
+hrandfield h -9223372036854775808
+zadd z 1 a 2 b
+zrandmember z -9223372036854775808
+zrange z -9223372036854775808 9223372036854775807
+zrange z 0 -1 byscore limit 9223372036854775807 9223372036854775807
+zrangebyscore z -inf +inf limit 1 9223372036854775807
+zrangebyscore z -inf +inf limit 0 -9223372036854775808
+zremrangebyrank z 9223372036854775807 9223372036854775807
+zpopmin z 9223372036854775807
+# Streams at the last ID
+del s
+xadd s 1-18446744073709551615 a b
+xadd s 1-* a b
+xadd s 18446744073709551615-18446744073709551615 a b
+xadd s * a b
+xadd s 18446744073709551615-* a b
+xrange s - + count 9223372036854775807
+xrange s (18446744073709551615-18446744073709551615 +
+xrevrange s (0-0 -
+xtrim s maxlen 9223372036854775807
+xgroup create s g 0 entriesread 9223372036854775807
+xreadgroup group g c count 9223372036854775807 streams s >
+xgroup setid s g 0 entriesread 9223372036854775807
+xclaim s g c 0 1-18446744073709551615 time 99999999999999 justid
+xpending s g - + 10 other
+xpending s g - + 9223372036854775807 other
+xpending s g idle 9223372036854775807 - + 10
+xclaim s g c 0 1-18446744073709551615 retrycount 9223372036854775807 justid
+xclaim s g c 0 1-18446744073709551615 idle 9223372036854775807 justid
+xclaim s g c 9223372036854775807 1-18446744073709551615 justid
+xautoclaim s g c 9223372036854775807 0 justid
+xsetid s 18446744073709551615-18446744073709551615 entriesadded 9223372036854775807
+# Timeouts
+blpop nope 100000000000000000
+brpop nope 1e400
+blmove nope nope left left 100000000000000000
+bzpopmin nope 100000000000000000
+bzmpop 100000000000000000 1 nope min
+blmpop 100000000000000000 1 nope left
+blpop nope inf
+blpop nope nan
+blpop nope -1
+xread block 9223372036854775807 streams nope 0
+xread block -1 streams nope 0
+xread count -9223372036854775808 streams s 0
+# Scores that are not numbers
+del z
+zadd z nan a
+zadd z 1e400 a
+zadd z inf a
+zincrby z -inf a
+zadd z incr -inf a
+zscore z a
+zrangebyscore z nan 1
+zrangebyscore z 1e400 1
+geoadd geo nan 1 m
+geoadd geo 1 1 m
+georadius geo 1 1 nan km
+georadius geo 1 1 1e400 km
+zunion 1 z weights nan
+zunion 1 z weights 0 withscores
+scan abc
+scan abc count xyz
+scan 0 count xyz
+scan 0 count 0
+scan 18446744073709551615 match nothing
+# Globs that try every split
+flushall
+set aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 1
+keys a*a*a*a*a*a*a*a*a*a*a*a*a*a*b
+scan 0 match a*a*a*a*a*a*a*a*a*a*a*a*a*a*b
+keys a*a*a*a*a*a*a*a*a*a*a*a*a*a*a
+keys *
+keys **a
+keys a*[a-b]
+keys a*[^a]
+keys a*[^b]*a
+keys *\a
+geoadd gg 1 2 a
+geosearch gg fromlonlat 1 2 byradius nan m
+geosearch gg fromlonlat 1 2 bybox nan 1 m
+geosearch gg fromlonlat 1 2 bybox 1 x m
+geosearch gg fromlonlat 1 2 bybox -1 1 m
+georadius gg 1 2 x m
+georadiusbymember gg a -1 m
+georadiusbymember gg a nan m
+geoadd gg nan 1 b
+geosearch gg fromlonlat 1 2 byradius 1e300 km withdist
+georadius gg 1 2 inf m withdist

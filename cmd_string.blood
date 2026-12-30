@@ -14,17 +14,12 @@ fn value_reply(v: Option<Vec<u8>>) -> Reply {
     if v is .Some(b) { .Bulk(b.clone()) } else { .Nil }
 }
 
-fn expire_ms(n: i64, name: str) -> i64 fails { CmdError } {
-    if n <= 0 { fail CmdError { msg: "ERR invalid expire time in '$name' command" } }
-    n
-}
-
 fn set_with_options(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     if a.len() == 3 {
         db.set_string(a[1], a[2])
         return ok()
     }
-    let at: i64 = 0
+    let at: Option<u64> = .None
     let nx = false
     let xx = false
     let keep = false
@@ -46,16 +41,11 @@ fn set_with_options(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
             expected = a[i + 1].clone()
             continue(i + 2)
         }
-        let n = expire_ms(int(a[i + 1])?, "set")?
-        let now = db.now_ms.to_i64()
-        if opt == "EX" { at = now + n * 1000 }
-        else if opt == "PX" { at = now + n }
-        else if opt == "EXAT" { at = n * 1000 }
-        else if opt == "PXAT" { at = n }
-        else { fail syntax() }
+        if at.is_some() { fail syntax() }
+        at = .Some(death_time(opt, a[i + 1], db.now_ms, "set")?)
         continue(i + 2)
     }
-    if (nx && xx) || (keep && at != 0) || (condition != "" && (nx || xx)) { fail syntax() }
+    if (nx && xx) || (keep && at.is_some()) || (condition != "" && (nx || xx)) { fail syntax() }
     let old: Option<Vec<u8>> = .None
     if want_old { old = read_string(mut db, a[1])? }
     if condition != "" { let _ = db.expect(a[1], T_STRING)? }
@@ -66,7 +56,7 @@ fn set_with_options(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let previous = db.expires.lookup(a[1])
     db.set_string(a[1], a[2])
     if keep && previous is .Some(ms) { db.expires.insert(a[1].clone(), ms) }
-    if at != 0 { db.expires.insert(a[1].clone(), at.to_u64()) }
+    if at is .Some(ms) { db.expires.insert(a[1].clone(), ms) }
     if want_old { value_reply(old) } else { ok() }
 }
 
@@ -99,24 +89,18 @@ fn multi_set(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let nx = false
     let xx = false
     let keep = false
-    let at: i64 = 0
+    let at: Option<u64> = .None
     loop (i: u64 = end) {
         if i >= a.len() { break }
         let opt = upper(a[i])
         if opt == "NX" { nx = true; continue(i + 1) }
         if opt == "XX" { xx = true; continue(i + 1) }
         if opt == "KEEPTTL" { keep = true; continue(i + 1) }
-        if i + 1 >= a.len() || at != 0 { fail syntax() }
-        let n = expire_ms(int(a[i + 1])?, "msetex")?
-        let now = db.now_ms.to_i64()
-        if opt == "EX" { at = now + n * 1000 }
-        else if opt == "PX" { at = now + n }
-        else if opt == "EXAT" { at = n * 1000 }
-        else if opt == "PXAT" { at = n }
-        else { fail syntax() }
+        if i + 1 >= a.len() || at.is_some() { fail syntax() }
+        at = .Some(death_time(opt, a[i + 1], db.now_ms, "msetex")?)
         continue(i + 2)
     }
-    if (nx && xx) || (keep && at != 0) { fail syntax() }
+    if (nx && xx) || (keep && at.is_some()) { fail syntax() }
     loop (i: u64 = 2) {
         if i >= end { break }
         let exists = db.kind(a[i]) != T_NONE
@@ -128,7 +112,7 @@ fn multi_set(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         let previous = db.expires.lookup(a[i])
         db.set_string(a[i], a[i + 1])
         if keep && previous is .Some(ms) { db.expires.insert(a[i].clone(), ms) }
-        if at != 0 { db.expires.insert(a[i].clone(), at.to_u64()) }
+        if at is .Some(ms) { db.expires.insert(a[i].clone(), ms) }
         continue(i + 2)
     }
     .Int(1)
@@ -138,7 +122,7 @@ fn add(mut db: Db, key: Vec<u8>, delta: i64) -> Reply fails { CmdError } {
     let cur: i64 = 0
     let slot = string_entry(mut db, key)?
     if slot is .Some(i) { cur = int(db.strs.value_view(i))? }
-    let next = try { cur.checked_add(delta)? } catch { _ => fail CmdError { msg: "ERR increment or decrement would overflow" } }
+    let next = try { cur.checked_add(delta)? } catch { std.Overflow { .. } => fail CmdError { msg: "ERR increment or decrement would overflow" } }
     let digits: std.bytes.Bytes = std.bytes.Bytes.with_capacity(20)
     digits.push_i64(next)
     if slot is .Some(i) {
@@ -167,9 +151,9 @@ fn string_at(mut db: Db, name: str, a: Vec<Vec<u8>>, key: Vec<u8>) -> Reply fail
         }
         "SETEX" | "PSETEX" => {
             need(a, 4)?
-            let n = expire_ms(int(a[2])?, "setex")?
+            let at = if name == "SETEX" { death_time("EX", a[2], db.now_ms, "setex")? } else { death_time("PX", a[2], db.now_ms, "psetex")? }
             db.set_string(key, a[3])
-            db.expires.insert(key.clone(), db.now_ms + (if name == "SETEX" { n * 1000 } else { n }).to_u64())
+            db.expires.insert(key.clone(), at)
             ok()
         }
         "SETNX" => {
@@ -216,13 +200,17 @@ fn string_at(mut db: Db, name: str, a: Vec<Vec<u8>>, key: Vec<u8>) -> Reply fail
         }
         "DECRBY" => {
             need(a, 3)?
-            add(mut db, key, 0 - int(a[2])?)?
+            let n = int(a[2])?
+            if n == std.i64.MIN { fail CmdError { msg: "ERR decrement would overflow" } }
+            add(mut db, key, -n)?
         }
         "INCRBYFLOAT" => {
             need(a, 3)?
             let cur: f64 = 0.0
             if read_string(mut db, key)? is .Some(v) { cur = float(v)? }
-            let next = bytes(number(cur + float(a[2])?))
+            let sum = cur + float(a[2])?
+            if !std.f64.is_finite(sum) { fail CmdError { msg: "ERR increment would produce NaN or Infinity" } }
+            let next = bytes(number(sum))
             db.put_string(key, next)
             .Bulk(next)
         }

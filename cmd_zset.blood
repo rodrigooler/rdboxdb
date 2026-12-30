@@ -20,7 +20,9 @@ fn z_score(mut db: Db, key: Vec<u8>, member: Vec<u8>) -> Option<f64> fails { Cmd
     if db.expect(key, T_ZSET)? && db.zsets.get_view(key) is .Some(z) { z.score(member) } else { .None }
 }
 
+/// A NaN has no place in the order.
 fn z_write(mut db: Db, key: Vec<u8>, member: Vec<u8>, score: f64) fails { CmdError } {
+    if std.f64.is_nan(score) { fail CmdError { msg: "ERR resulting score is not a number (NaN)" } }
     let i = db.open(key, T_ZSET)?
     let all = db.zsets.values_view_mut()
     all[i].put(member, score)
@@ -43,7 +45,9 @@ fn bound(b: [u8]) -> Bound fails { CmdError } {
     let paren: u8 = '('
     let open = b.len() > 0 && b[0] == paren
     let rest = if open { b[1..] } else { b }
-    let value = try { float(rest)? } catch { _ => fail CmdError { msg: "ERR min or max is not a float" } }
+    let bad = CmdError { msg: "ERR min or max is not a float" }
+    let value = try { std.num.parse_f64_bytes(rest)? } catch { std.Malformed { .. } => fail bad }
+    if std.f64.is_nan(value) { fail bad }
     Bound { value, open }
 }
 
@@ -293,8 +297,7 @@ pub fn zset_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
         }
         "BZPOPMIN" | "BZPOPMAX" => {
             need(a, 3)?
-            let secs = float(a[a.len() - 1])?
-            if secs < 0.0 { fail CmdError { msg: "ERR timeout is negative" } }
+            let wait = timeout_ms(a[a.len() - 1])?
             for i in 1..a.len() - 1 {
                 let got = z_pop(mut db, a[i], name == "BZPOPMAX", 1)?
                 if got.len() == 1 {
@@ -305,8 +308,7 @@ pub fn zset_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
                     return .Array(out)
                 }
             }
-            let ms = (secs * 1000.0).to_u64()
-            .Block(if ms == 0 && secs > 0.0 { 1 } else { ms })
+            .Block(wait)
         }
         "ZSCAN" => {
             let opts = scan_options(a, 2)?
@@ -330,7 +332,7 @@ pub fn zset_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             if a.len() > 4 { fail syntax() }
             let scores = a.len() == 4
             if scores && upper(a[3]) != "WITHSCORES" { fail syntax() }
-            let count: i64 = if a.len() > 2 { int(a[2])? } else { 1 }
+            let count: i64 = if a.len() > 2 { signed_count(a[2])? } else { 1 }
             let items = z_slice(mut db, key, 0, std.u64.MAX)?
             if a.len() == 2 { return if items.len() == 0 { .Nil } else { .Bulk(items[db.random() % items.len()].member.clone()) } }
             let out: Vec<ZItem> = []

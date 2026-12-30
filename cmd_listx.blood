@@ -17,7 +17,7 @@ pub fn mpop_args(a: Vec<Vec<u8>>, at: u64, left: str, right: str) -> MPop fails 
     let count: i64 = 1
     if i + 1 < a.len() {
         if i + 3 != a.len() || upper(a[i + 1]) != "COUNT" { fail syntax() }
-        count = try { std.num.parse_i64(text(a[i + 2]))? } catch { _ => 0 }
+        count = try { std.num.parse_i64(text(a[i + 2]))? } catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
         if count <= 0 { fail CmdError { msg: "ERR count should be greater than 0" } }
     }
     MPop { first: at + 1, keys: n, end, count }
@@ -79,7 +79,7 @@ fn position(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         if i >= a.len() { break }
         let opt = upper(a[i])
         if i + 1 >= a.len() { fail syntax() }
-        let n = int(a[i + 1])?
+        let n = if opt == "RANK" { signed_count(a[i + 1])? } else { int(a[i + 1])? }
         if opt == "RANK" {
             if n == 0 { fail CmdError { msg: "ERR RANK can't be zero: use 1 to start from the first match, 2 from the second ... or use negative to start from the end of the list" } }
             rank = n
@@ -97,7 +97,7 @@ fn position(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     }
     let found: Vec<Reply> = []
     if db.expect(a[1], T_LIST)? && db.lists.get_view(a[1]) is .Some(l) {
-        let skip = (if rank < 0 { 0 - rank } else { rank }) - 1
+        let skip = rank.unsigned_abs() - 1
         let items = l.all()
         for step in 0..l.len() {
             if maxlen != 0 && step.to_i64() >= maxlen { break }

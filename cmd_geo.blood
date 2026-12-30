@@ -86,6 +86,16 @@ fn unit_of(b: [u8]) -> f64 fails { CmdError } {
     }
 }
 
+fn measure(b: [u8], what: str) -> f64 fails { CmdError } {
+    try { float(b)? } catch { CmdError { .. } => fail CmdError { msg: "ERR need numeric $what" } }
+}
+
+fn radius(b: [u8]) -> f64 fails { CmdError } {
+    let r = measure(b, "radius")?
+    if r < 0.0 { fail CmdError { msg: "ERR radius cannot be negative" } }
+    r
+}
+
 fn point(lon: [u8], lat: [u8]) -> Point fails { CmdError } {
     let p = Point { lon: float(lon)?, lat: float(lat)? }
     if !(p.lon >= -LON_MAX && p.lon <= LON_MAX && p.lat >= -LAT_MAX && p.lat <= LAT_MAX) {
@@ -185,16 +195,15 @@ fn options(mut db: Db, key: Vec<u8>, a: Vec<Vec<u8>>, at: u64, mut s: Search, na
         }
         if search && opt == "BYRADIUS" && left >= 2 {
             bys += 1
-            s.radius = float(a[i + 1])?
-            if s.radius < 0.0 { fail CmdError { msg: "ERR radius cannot be negative" } }
+            s.radius = radius(a[i + 1])?
             s.unit = unit_of(a[i + 2])?
             continue(i + 3)
         }
         if search && opt == "BYBOX" && left >= 3 {
             bys += 1
             s.by_box = true
-            s.width = float(a[i + 1])?
-            s.height = float(a[i + 2])?
+            s.width = measure(a[i + 1], "width")?
+            s.height = measure(a[i + 2], "height")?
             if s.width < 0.0 || s.height < 0.0 { fail CmdError { msg: "ERR height or width cannot be negative" } }
             s.unit = unit_of(a[i + 3])?
             continue(i + 4)
@@ -328,8 +337,7 @@ pub fn geo_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdE
             let s = blank()
             let _ = db.expect(key, T_ZSET)?
             s.center = .Some(point(a[2], a[3])?)
-            s.radius = float(a[4])?
-            if s.radius < 0.0 { fail CmdError { msg: "ERR radius cannot be negative" } }
+            s.radius = radius(a[4])?
             s.unit = unit_of(a[5])?
             options(mut db, key, a, 6, mut s, name)?
             let dest = s.store.clone()
@@ -342,8 +350,7 @@ pub fn geo_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdE
                 s.center = member_point(mut db, key, a[2])?
                 if s.center.is_none() { fail CmdError { msg: "ERR could not decode requested zset member" } }
             }
-            s.radius = float(a[3])?
-            if s.radius < 0.0 { fail CmdError { msg: "ERR radius cannot be negative" } }
+            s.radius = radius(a[3])?
             s.unit = unit_of(a[4])?
             options(mut db, key, a, 5, mut s, name)?
             let dest = s.store.clone()

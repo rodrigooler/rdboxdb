@@ -125,7 +125,7 @@ pub fn hash_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             let by = int(a[3])?
             let cur: i64 = 0
             if hash_field(mut db, key, a[2])? is .Some(v) { cur = int(v)? }
-            let next = try { cur.checked_add(by)? } catch { _ => fail not_int() }
+            let next = try { cur.checked_add(by)? } catch { std.Overflow { .. } => fail CmdError { msg: "ERR increment or decrement would overflow" } }
             let _ = hash_store(mut db, key, a[2], bytes("$next"))?
             .Int(next)
         }
@@ -133,7 +133,9 @@ pub fn hash_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             need(a, 4)?
             let cur: f64 = 0.0
             if hash_field(mut db, key, a[2])? is .Some(v) { cur = float(v)? }
-            let next = bytes(number(cur + float(a[3])?))
+            let sum = cur + float(a[3])?
+            if !std.f64.is_finite(sum) { fail CmdError { msg: "ERR value is NaN or Infinity" } }
+            let next = bytes(number(sum))
             let _ = hash_store(mut db, key, a[2], next)?
             .Bulk(next.clone())
         }
@@ -186,11 +188,16 @@ fn side(b: [u8]) -> bool fails { CmdError } {
     if s == "LEFT" { true } else if s == "RIGHT" { false } else { fail syntax() }
 }
 
+/// The longest wait whose end still fits in an `i64` of milliseconds.
+const MAX_WAIT: f64 = 9.2e18
+
+/// A timeout in seconds as whole milliseconds, rounded up so that a tiny one does not mean "forever".
 fn timeout_ms(b: [u8]) -> u64 fails { CmdError } {
-    let secs = float(b)?
+    let secs = try { float(b)? } catch { CmdError { .. } => fail CmdError { msg: "ERR timeout is not a float or out of range" } }
     if secs < 0.0 { fail CmdError { msg: "ERR timeout is negative" } }
-    let ms = (secs * 1000.0).to_u64()
-    if ms == 0 && secs > 0.0 { 1 } else { ms }
+    let ms = std.f64.ceil(secs * 1000.0)
+    if ms > MAX_WAIT { fail CmdError { msg: "ERR timeout is out of range" } }
+    ms.to_u64()
 }
 
 /// Replaces the whole list with `items`.
@@ -270,9 +277,9 @@ pub fn list_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
         }
         "LREM" => {
             need(a, 4)?
-            let count = int(a[2])?
-            let l = list_range(mut db, key, 0, 0 - 1)?
-            let limit = if count == 0 { l.len() } else if count < 0 { (0 - count).to_u64() } else { count.to_u64() }
+            let count = signed_count(a[2])?
+            let l = list_range(mut db, key, 0, -1)?
+            let limit = if count == 0 { l.len() } else { count.unsigned_abs() }
             let drop: Vec<bool> = Vec.filled(l.len(), false)
             let removed: u64 = 0
             for k in 0..l.len() {
@@ -409,12 +416,14 @@ pub fn set_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdE
 pub struct ScanOptions {
     pattern: Vec<u8>
     novalues: bool
+    /// `SCAN` only; empty is any.
+    kind: str
 }
 
-/// `cursor [MATCH p] [COUNT n] [NOVALUES]` with the cursor at `at`. Everything comes in one page.
+/// `cursor [MATCH p] [COUNT n] [TYPE t] [NOVALUES]` with the cursor at `at`. Everything comes in one page.
 pub fn scan_options(a: Vec<Vec<u8>>, at: u64) -> ScanOptions fails { CmdError } {
-    let _ = try { std.num.parse_u64(text(a[at]))? } catch { _ => fail CmdError { msg: "ERR invalid cursor" } }
-    let opts = ScanOptions { pattern: bytes("*"), novalues: false }
+    let _ = try { std.num.parse_u64(text(a[at]))? } catch { std.Malformed { .. } | std.Overflow { .. } => fail CmdError { msg: "ERR invalid cursor" } }
+    let opts = ScanOptions { pattern: bytes("*"), novalues: false, kind: "" }
     loop (i: u64 = at + 1) {
         if i >= a.len() { break }
         let opt = upper(a[i])
@@ -422,6 +431,8 @@ pub fn scan_options(a: Vec<Vec<u8>>, at: u64) -> ScanOptions fails { CmdError } 
         if i + 1 >= a.len() { fail syntax() }
         if opt == "MATCH" {
             opts.pattern = a[i + 1].clone()
+        } else if opt == "TYPE" && at == 1 {
+            opts.kind = std.text.lower(text(a[i + 1]))
         } else if opt == "COUNT" {
             if int(a[i + 1])? < 1 { fail syntax() }
         } else {

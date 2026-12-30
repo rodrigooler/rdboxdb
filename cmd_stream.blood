@@ -92,13 +92,18 @@ fn remove_ids(mut s: Stream, ids: Vec<Id>) -> u64 {
 
 fn next_id(last: Id, spec: [u8], now: u64) -> Id fails { CmdError } {
     let star: u8 = '*'
+    let full = CmdError { msg: "ERR The stream has exhausted the last possible ID, unable to add more items" }
     let small = CmdError { msg: "ERR The ID specified in XADD is equal or smaller than the target stream top item" }
     if spec.len() == 1 && spec[0] == star {
-        return if now > last.ms { Id { ms: now, seq: 0 } } else { Id { ms: last.ms, seq: last.seq + 1 } }
+        if now > last.ms { return Id { ms: now, seq: 0 } }
+        if last.seq < std.u64.MAX { return Id { ms: last.ms, seq: last.seq + 1 } }
+        if last.ms == std.u64.MAX { fail full }
+        return Id { ms: last.ms + 1, seq: 0 }
     }
     if spec.len() > 2 && spec[spec.len() - 1] == star {
         let head = parse_id(spec[0..spec.len() - 2], 0)?
-        if head.ms < last.ms { fail small }
+        if last.ms == std.u64.MAX && last.seq == std.u64.MAX { fail full }
+        if head.ms < last.ms || (head.ms == last.ms && last.seq == std.u64.MAX) { fail small }
         return Id { ms: head.ms, seq: if head.ms == last.ms { last.seq + 1 } else { 0 } }
     }
     let id = parse_id(spec, 0)?
@@ -210,6 +215,13 @@ fn x_range(mut db: Db, a: Vec<Vec<u8>>, rev: bool) -> Reply fails { CmdError } {
     .Array(out)
 }
 
+/// `BLOCK n`, whose end must still fit in an `i64` of milliseconds.
+fn block_ms(n: i64, now: u64) -> u64 fails { CmdError } {
+    if n < 0 { fail CmdError { msg: "ERR timeout is negative" } }
+    if n > std.i64.MAX - now.to_i64() { fail CmdError { msg: "ERR timeout is out of range" } }
+    n.to_u64()
+}
+
 fn x_read(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let count = std.u64.MAX
     let block: Option<u64> = .None
@@ -219,9 +231,8 @@ fn x_read(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         if opt == "STREAMS" { break i + 1 }
         if i + 1 >= a.len() { fail syntax() }
         let n = int(a[i + 1])?
-        if n < 0 { fail syntax() }
-        if opt == "COUNT" { count = if n == 0 { std.u64.MAX } else { n.to_u64() } }
-        else if opt == "BLOCK" { block = .Some(n.to_u64()) }
+        if opt == "COUNT" { count = if n <= 0 { std.u64.MAX } else { n.to_u64() } }
+        else if opt == "BLOCK" { block = .Some(block_ms(n, db.now_ms)?) }
         else { fail syntax() }
         continue(i + 2)
     }
