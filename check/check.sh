@@ -31,6 +31,8 @@ awk -v dump="$(cat "$here/dump.script")" '
     $1 == "#dump" { name = "dump"; $0 = "eval \"" dump "\" 0" }
     { n++; print "echo \"@@" n " " name "\""; print }
 ' "$here/commands.txt" "$here"/cases/*.txt >"$tmp/in"
+# Redis parses 1e400 with long double, which holds it on Linux and not on macOS; rdboxdb refuses it everywhere.
+[ "$(uname)" != Linux ] || sed -i '/1e400/d' "$tmp/in"
 normalize() {
     # Stream ids carry the clock. Real Redis has no order for KEYS, SMEMBERS, big hashes
     # (HGETALL) or the JSON a Lua script re-encodes, so those are compared sorted.

@@ -1,0 +1,30 @@
+name: ci
+on:
+  push:
+    branches: [main, "ci/**"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    env:
+      BLOOD_TOOLCHAIN_AUTO: "1"
+      BLOOD_CPU: generic
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood and Redis 8.12
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          sudo apt-get update -qq && sudo apt-get install -y -qq netcat-openbsd >/dev/null
+          docker create --name redis redis:8.12-trixie >/dev/null
+          for f in redis-server redis-cli; do sudo docker cp redis:/usr/local/bin/$f /usr/local/bin/$f; done
+          redis-server --version
+      - run: blood test
+      - run: blood build rdbx.main --lto thin -o bin/rdboxdb
+      - run: check/check.sh bin/rdboxdb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rdboxdb-linux-x86_64
+          path: bin/rdboxdb
