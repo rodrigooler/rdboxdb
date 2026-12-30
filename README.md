@@ -25,7 +25,7 @@ TEST_REDIS_URL=redis://127.0.0.1:6399 bun run test
 
 Anything else returns an error naming it. It never answers with a fake success.
 
-Strings, hashes, sets and sorted-set members are packed into one byte arena each, and lists into 4 KB chunks. Lists are deques, sorted sets are a ranked treap and streams are searched by ID, so push, pop, rank and range lookups do not slow down as keys grow. `LSET` and `LREM` rebuild the list; `HDEL` on a hash over 128 fields does not keep field order.
+Strings, hashes, sets and sorted-set members are packed into one byte arena each, and lists into 4 KB chunks. Lists are deques of chunks, sorted sets are a ranked treap and streams are searched by ID, so push, pop, rank and score range lookups do not slow down as keys grow. `LINDEX` and `LRANGE` deep inside a long list step over one chunk per thousand items or so. `LSET` and `LREM` rebuild the list; `HDEL` on a hash over 128 fields does not keep field order.
 
 ## Known limits
 
