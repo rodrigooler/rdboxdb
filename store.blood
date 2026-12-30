@@ -180,7 +180,14 @@ pub fn Db.remove_key(mut db: Db, key: Vec<u8>) -> bool {
         db.touch(key)
         db.dirty = true
         true
-    } else if db.kinds.remove(key) is .Some(kind) {
+    } else {
+        db.remove_other(key)
+    }
+}
+
+/// `remove_key` for a key that is not a string.
+fn Db.remove_other(mut db: Db, key: Vec<u8>) -> bool {
+    if db.kinds.remove(key) is .Some(kind) {
         if kind == T_LIST { let _ = db.lists.remove(key) }
         if kind == T_HASH { let _ = db.hashes.remove(key) }
         if kind == T_SET { let _ = db.sets.remove(key) }
@@ -361,22 +368,27 @@ pub fn Db.drop_if_empty(mut db: Db, key: Vec<u8>) {
     if empty { let _ = db.remove_key(key) }
 }
 
-pub fn Db.set_string(mut db: Db, key: Vec<u8>, move value: Vec<u8>) {
+pub fn Db.set_string(mut db: Db, key: Vec<u8>, value: [u8]) {
     // A string is overwritten where it stands, so a repeated `SET` makes no garbage.
-    if db.strs.contains(key) { let _ = db.expires.remove(key) } else { let _ = db.remove_key(key) }
-    db.strs.insert(key, value)
+    if db.strs.index_of_opt(key) is .Some(i) {
+        let _ = db.expires.remove(key)
+        db.strs.set_value(i, value)
+    } else {
+        let _ = db.remove_other(key)
+        db.strs.append(key, value)
+    }
     db.touch(key)
     db.dirty = true
 }
 
 /// Replaces a string value and keeps its expiry.
-pub fn Db.put_string(mut db: Db, key: Vec<u8>, move value: Vec<u8>) {
+pub fn Db.put_string(mut db: Db, key: Vec<u8>, value: [u8]) {
     if db.strs.index_of_opt(key) is .Some(i) {
         db.strs.set_value(i, value)
         db.touch(key)
         db.dirty = true
     } else {
-        db.set_string(key, move value)
+        db.set_string(key, value)
     }
 }
 

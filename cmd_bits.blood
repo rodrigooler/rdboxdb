@@ -115,7 +115,7 @@ fn bitop(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
             else { once & (255 - twice) }
         out.push(v)
     }
-    if len == 0 { let _ = db.remove_key(a[2]) } else { db.set_string(a[2], move out) }
+    if len == 0 { let _ = db.remove_key(a[2]) } else { db.set_string(a[2], out) }
     .Int(len.to_i64())
 }
 
@@ -346,7 +346,7 @@ pub fn bits_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             }
             loop (i: u64 = 1) {
                 if i >= a.len() { break }
-                db.set_string(a[i], a[i + 1].clone())
+                db.set_string(a[i], a[i + 1])
                 continue(i + 2)
             }
             .Int(1)

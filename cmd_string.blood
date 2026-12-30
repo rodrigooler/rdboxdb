@@ -5,6 +5,11 @@ fn read_string(mut db: Db, key: Vec<u8>) -> Option<Vec<u8>> fails { CmdError } {
     db.strs.get_cloned(key)
 }
 
+/// Reads a string without copying it: its entry in `strs`.
+fn string_entry(mut db: Db, key: Vec<u8>) -> Option<u64> fails { CmdError } {
+    if db.expect(key, T_STRING)? { db.strs.index_of_opt(key) } else { .None }
+}
+
 fn value_reply(v: Option<Vec<u8>>) -> Reply {
     if v is .Some(b) { .Bulk(b.clone()) } else { .Nil }
 }
@@ -15,6 +20,10 @@ fn expire_ms(n: i64, name: str) -> i64 fails { CmdError } {
 }
 
 fn set_with_options(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
+    if a.len() == 3 {
+        db.set_string(a[1], a[2])
+        return ok()
+    }
     let at: i64 = 0
     let nx = false
     let xx = false
@@ -55,7 +64,7 @@ fn set_with_options(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         return if want_old { value_reply(old) } else { .Nil }
     }
     let previous = db.expires.lookup(a[1])
-    db.set_string(a[1], a[2].clone())
+    db.set_string(a[1], a[2])
     if keep && previous is .Some(ms) { db.expires.insert(a[1].clone(), ms) }
     if at != 0 { db.expires.insert(a[1].clone(), at.to_u64()) }
     if want_old { value_reply(old) } else { ok() }
@@ -117,7 +126,7 @@ fn multi_set(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     loop (i: u64 = 2) {
         if i >= end { break }
         let previous = db.expires.lookup(a[i])
-        db.set_string(a[i], a[i + 1].clone())
+        db.set_string(a[i], a[i + 1])
         if keep && previous is .Some(ms) { db.expires.insert(a[i].clone(), ms) }
         if at != 0 { db.expires.insert(a[i].clone(), at.to_u64()) }
         continue(i + 2)
@@ -127,17 +136,29 @@ fn multi_set(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
 
 fn add(mut db: Db, key: Vec<u8>, delta: i64) -> Reply fails { CmdError } {
     let cur: i64 = 0
-    if read_string(mut db, key)? is .Some(v) { cur = int(v)? }
+    let slot = string_entry(mut db, key)?
+    if slot is .Some(i) { cur = int(db.strs.value_view(i))? }
     let next = try { cur.checked_add(delta)? } catch { _ => fail CmdError { msg: "ERR increment or decrement would overflow" } }
-    db.put_string(key, bytes("$next"))
+    let digits: std.bytes.Bytes = std.bytes.Bytes.with_capacity(20)
+    digits.push_i64(next)
+    if slot is .Some(i) {
+        db.strs.set_value(i, digits.view_of())
+        db.touch(key)
+        db.dirty = true
+    } else {
+        db.set_string(key, digits.view_of())
+    }
     .Int(next)
 }
 
 pub fn string_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     need(a, 2)?
-    let key = a[1].clone()
+    string_at(mut db, name, a, a[1])?
+}
+
+fn string_at(mut db: Db, name: str, a: Vec<Vec<u8>>, key: Vec<u8>) -> Reply fails { CmdError } {
     match name {
-        "GET" => value_reply(read_string(mut db, key)?),
+        "GET" => if string_entry(mut db, key)? is .Some(i) { .Bulk(db.strs.value(i)) } else { .Nil },
         "DELEX" => delete_if(mut db, a)?,
         "MSETEX" => multi_set(mut db, a)?,
         "SET" => {
@@ -147,7 +168,7 @@ pub fn string_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { C
         "SETEX" | "PSETEX" => {
             need(a, 4)?
             let n = expire_ms(int(a[2])?, "setex")?
-            db.set_string(key, a[3].clone())
+            db.set_string(key, a[3])
             db.expires.insert(key.clone(), db.now_ms + (if name == "SETEX" { n * 1000 } else { n }).to_u64())
             ok()
         }
@@ -156,7 +177,7 @@ pub fn string_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { C
             if db.kind(key) != T_NONE {
                 .Int(0)
             } else {
-                db.set_string(key, a[2].clone())
+                db.set_string(key, a[2])
                 .Int(1)
             }
         }
@@ -168,7 +189,7 @@ pub fn string_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { C
         "GETSET" => {
             need(a, 3)?
             let old = read_string(mut db, key)?
-            db.set_string(key, a[2].clone())
+            db.set_string(key, a[2])
             value_reply(old)
         }
         "MGET" => {
@@ -182,7 +203,7 @@ pub fn string_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { C
             if a.len() % 2 != 1 { fail wrong_args(name) }
             loop (i: u64 = 1) {
                 if i >= a.len() { break }
-                db.set_string(a[i], a[i + 1].clone())
+                db.set_string(a[i], a[i + 1])
                 continue(i + 2)
             }
             ok()
@@ -202,7 +223,7 @@ pub fn string_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { C
             let cur: f64 = 0.0
             if read_string(mut db, key)? is .Some(v) { cur = float(v)? }
             let next = bytes(number(cur + float(a[2])?))
-            db.put_string(key, next.clone())
+            db.put_string(key, next)
             .Bulk(next)
         }
         "APPEND" => {

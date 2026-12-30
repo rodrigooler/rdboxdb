@@ -133,7 +133,7 @@ pub fn hll_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdE
                     changed = true
                 }
             }
-            if changed { db.put_string(key, move v) }
+            if changed { db.put_string(key, v) }
             .Int(if changed { 1 } else { 0 })
         }
         "PFCOUNT" => {
@@ -148,7 +148,7 @@ pub fn hll_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdE
             for k in 1..a.len() {
                 if hll_load(mut db, a[k])? is .Some(v) { merge(mut all, v) }
             }
-            db.put_string(key, move all)
+            db.put_string(key, all)
             ok()
         }
         _ => fail missing(name),
