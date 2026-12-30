@@ -8,6 +8,7 @@ permissions:
 jobs:
   linux:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     env:
       BLOOD_TOOLCHAIN_AUTO: "1"
       BLOOD_CPU: generic
