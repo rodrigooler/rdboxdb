@@ -19,12 +19,6 @@ priv fn count_arg(a: Vec<Vec<u8>>, at: u64) -> i64 fails { CmdError } {
 
 // ---- hashes ----
 
-priv fn hash_put(mut h: Dict, field: Vec<u8>, value: Vec<u8>) -> u64 {
-    let before = h.len()
-    let _ = h.put(field, value)
-    h.len() - before
-}
-
 priv fn hash_field(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> Option<Vec<u8>> fails { CmdError } {
     if !db.expect(key, .Hash)? { return .None }
     if db.hashes.get_view(key) is .Some(h) { h.get_cloned(field) } else { .None }
@@ -33,7 +27,7 @@ priv fn hash_field(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> Option<Vec<u8>> 
 priv fn hash_store(mut db: Db, key: Vec<u8>, field: Vec<u8>, value: Vec<u8>) -> i64 fails { CmdError } {
     let i = db.open(key, .Hash)?
     let all = db.hashes.values_view_mut()
-    hash_put(mut all[i], field, value).to_i64()
+    if all[i].put(field, value) { 1 } else { 0 }
 }
 
 priv fn hash_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
@@ -169,11 +163,12 @@ priv fn list_push(mut db: Db, key: Vec<u8>, value: Vec<u8>, end: End) -> u64 fai
 }
 
 priv fn list_pop(mut db: Db, key: Vec<u8>, end: End) -> Option<Vec<u8>> fails { CmdError } {
-    if !db.expect(key, .List)? { return .None }
-    let i = db.open(key, .List)?
+    let .Some(i) = db.locate(key, .List)? else { return .None }
+    db.dirty = true
+    db.touch(key)
     let all = db.lists.values_view_mut()
     let item = if end == .Left { all[i].pop_front() } else { all[i].pop_back() }
-    db.drop_if_empty(key)
+    if all[i].is_empty() { let _ = db.remove_key(key) }
     item
 }
 
@@ -209,7 +204,7 @@ priv fn list_fill(mut db: Db, key: Vec<u8>, items: Vec<Vec<u8>>) fails { CmdErro
     for v in items { next.push_back(v) }
     let all = db.lists.values_view_mut()
     all[i] = move next
-    db.drop_if_empty(key)
+    if all[i].is_empty() { let _ = db.remove_key(key) }
 }
 
 priv fn list_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
@@ -268,7 +263,7 @@ priv fn list_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cm
                 let bounds = slice_bounds(start, stop, n)
                 for _ in bounds.1..n { let _ = all[i].pop_back() }
                 for _ in 0..bounds.0 { let _ = all[i].pop_front() }
-                db.drop_if_empty(key)
+                if all[i].is_empty() { let _ = db.remove_key(key) }
             }
             ok()
         }
@@ -339,7 +334,7 @@ priv fn set_drop(mut db: Db, key: Vec<u8>, members: [Vec<u8>]) -> i64 fails { Cm
         let i = db.open(key, .Set)?
         let all = db.sets.values_view_mut()
         for m in members { if all[i].remove(m).is_some() { n += 1 } }
-        db.drop_if_empty(key)
+        if all[i].is_empty() { let _ = db.remove_key(key) }
     }
     n
 }

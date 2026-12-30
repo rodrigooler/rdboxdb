@@ -92,7 +92,6 @@ priv struct Group {
 
 /// The keyspace of a database that is not selected.
 pub struct Space {
-    pub kinds: Table<Kind>
     pub strs: Dict
     pub lists: Table<Rope>
     pub hashes: Table<Dict>
@@ -105,7 +104,7 @@ pub struct Space {
 }
 
 pub fn Space.new() -> Space {
-    Space { kinds: Table.new(), strs: Dict.new(), lists: Table.new(), hashes: Table.new(), sets: Table.new(), zsets: Table.new(), streams: Table.new(), expires: Table.new(), hexp: Table.new(), groups: Table.new() }
+    Space { strs: Dict.new(), lists: Table.new(), hashes: Table.new(), sets: Table.new(), zsets: Table.new(), streams: Table.new(), expires: Table.new(), hexp: Table.new(), groups: Table.new() }
 }
 
 priv enum Value {
@@ -131,11 +130,10 @@ pub fn Stream.new() -> Stream {
 
 priv const DATABASES: u64 = 16
 
-/// One map per value type, because a `match` binding cannot be changed in place; `kinds` says which one owns
-/// a key, except for strings, which are only in `strs` so their keys are stored once.
+/// One map per value type, because a `match` binding cannot be changed in place. A key is in one of them at
+/// most, and which one is its type: a table of types would store every key twice.
 // shortcut: unseeded maps, fine for a local test server that only trusted clients reach.
 pub struct Db {
-    pub kinds: Table<Kind>
     pub strs: Dict
     pub lists: Table<Rope>
     pub hashes: Table<Dict>
@@ -168,7 +166,7 @@ pub struct Db {
 }
 
 pub fn Db.new() -> Db {
-    Db { kinds: Table.new(), strs: Dict.new(), lists: Table.new(), hashes: Table.new(), sets: Table.new(), zsets: Table.new(), streams: Table.new(), expires: Table.new(), now_ms: 0, dirty: false, pubsub: PubSub.new(), hexp: Table.new(), groups: Table.new(), index: 0, spaces: Map.new(), watchers: Map.new(), broken: Set.new(), password: [], libraries: Map.new(), arity: command_table(), stop: false, seed: 2463534242 }
+    Db { strs: Dict.new(), lists: Table.new(), hashes: Table.new(), sets: Table.new(), zsets: Table.new(), streams: Table.new(), expires: Table.new(), now_ms: 0, dirty: false, pubsub: PubSub.new(), hexp: Table.new(), groups: Table.new(), index: 0, spaces: Map.new(), watchers: Map.new(), broken: Set.new(), password: [], libraries: Map.new(), arity: command_table(), stop: false, seed: 2463534242 }
 }
 
 pub fn Db.remove_key(mut db: Db, key: Vec<u8>) -> bool {
@@ -184,51 +182,82 @@ pub fn Db.remove_key(mut db: Db, key: Vec<u8>) -> bool {
 
 /// `remove_key` for a key that is not a string.
 priv fn Db.remove_other(mut db: Db, key: Vec<u8>) -> bool {
-    if db.kinds.remove(key) is .Some(kind) {
-        match kind {
-            .List => { let _ = db.lists.remove(key) }
-            .Hash => {
-                let _ = db.hashes.remove(key)
-                let _ = db.hexp.remove(key)
-            }
-            .Set => { let _ = db.sets.remove(key) }
-            .ZSet => { let _ = db.zsets.remove(key) }
-            .Stream => {
-                let _ = db.streams.remove(key)
-                let _ = db.groups.remove(key)
-            }
-            .Missing | .Str => {}
+    match db.other_kind(key) {
+        .Missing | .Str => return false,
+        .List => { let _ = db.lists.remove(key) }
+        .Hash => {
+            let _ = db.hashes.remove(key)
+            let _ = db.hexp.remove(key)
         }
-        let _ = db.expires.remove(key)
-        db.touch(key)
-        db.dirty = true
-        true
-    } else {
-        false
+        .Set => { let _ = db.sets.remove(key) }
+        .ZSet => { let _ = db.zsets.remove(key) }
+        .Stream => {
+            let _ = db.streams.remove(key)
+            let _ = db.groups.remove(key)
+        }
     }
+    let _ = db.expires.remove(key)
+    db.touch(key)
+    db.dirty = true
+    true
 }
 
 /// The type at `key`, dropping it first when its time has passed.
 pub fn Db.kind(mut db: Db, key: Vec<u8>) -> Kind {
-    if db.expires.get_cloned(key) is .Some(at) && at <= db.now_ms {
-        let _ = db.remove_key(key)
-        return .Missing
-    }
-    if db.hexp.len() > 0 && db.hexp.contains(key) { db.purge_fields(key) }
+    db.drop_expired(key)
     db.stored_kind(key)
 }
 
+/// Drops the key, or the fields of the hash there, whose time has passed.
+pub fn Db.drop_expired(mut db: Db, key: Vec<u8>) {
+    if db.expires.get_cloned(key) is .Some(at) && at <= db.now_ms {
+        let _ = db.remove_key(key)
+        return
+    }
+    if db.hexp.len() > 0 && db.hexp.contains(key) { db.purge_fields(key) }
+}
+
 /// The type at `key`, expired or not.
-priv fn Db.stored_kind(db: Db, key: Vec<u8>) -> Kind {
-    db.kinds.get_cloned(key) ?? (if db.strs.contains(key) { .Str } else { .Missing })
+priv fn Db.stored_kind(db: Db, key: Vec<u8>) -> Kind { if db.strs.contains(key) { .Str } else { db.other_kind(key) } }
+
+/// `stored_kind` for a key that is not a string.
+priv fn Db.other_kind(db: Db, key: Vec<u8>) -> Kind {
+    // Spares a database of strings the hash.
+    if db.key_count() == db.strs.len() { return .Missing }
+    let hash = dict_hash(key)
+    if db.lists.find(key, hash).is_some() { return .List }
+    if db.hashes.find(key, hash).is_some() { return .Hash }
+    if db.sets.find(key, hash).is_some() { return .Set }
+    if db.zsets.find(key, hash).is_some() { return .ZSet }
+    if db.streams.find(key, hash).is_some() { return .Stream }
+    .Missing
+}
+
+/// The slot of `key` in the map of type `kind`, expired or not.
+@inline
+priv fn Db.slot(db: Db, key: Vec<u8>, kind: Kind) -> Option<u64> {
+    match kind {
+        .Missing => .None,
+        .Str => db.strs.index_of_opt(key),
+        .List => db.lists.index_of_opt(key),
+        .Hash => db.hashes.index_of_opt(key),
+        .Set => db.sets.index_of_opt(key),
+        .ZSet => db.zsets.index_of_opt(key),
+        .Stream => db.streams.index_of_opt(key),
+    }
 }
 
 /// Keys in the current database, expired ones included.
-pub fn Db.key_count(db: Db) -> u64 { db.strs.len() + db.kinds.len() }
+@inline
+pub fn Db.key_count(db: Db) -> u64 { db.strs.len() + db.lists.len() + db.hashes.len() + db.sets.len() + db.zsets.len() + db.streams.len() }
 
 pub fn Db.all_keys(db: Db) -> Vec<Vec<u8>> {
     let out = db.strs.keys_view()
-    out.append_move(db.kinds.keys())
+    out.append_move(db.lists.keys())
+    out.append_move(db.hashes.keys())
+    out.append_move(db.sets.keys())
+    out.append_move(db.zsets.keys())
+    out.append_move(db.streams.keys())
     out
 }
 
@@ -261,7 +290,7 @@ priv fn Db.purge_fields(mut db: Db, key: Vec<u8>) {
     }
     db.touch(key)
     db.dirty = true
-    db.drop_if_empty(key)
+    if db.hashes.get_view(key) is .Some(h) && h.is_empty() { let _ = db.remove_key(key) }
 }
 
 /// Makes `n` the current database.
@@ -274,7 +303,6 @@ pub fn Db.select(mut db: Db, n: u64) {
 }
 
 pub fn Db.swap_space(mut db: Db, mut s: Space) {
-    std.mem.swap(mut db.kinds, mut s.kinds)
     std.mem.swap(mut db.strs, mut s.strs)
     std.mem.swap(mut db.lists, mut s.lists)
     std.mem.swap(mut db.hashes, mut s.hashes)
@@ -290,16 +318,16 @@ pub fn Db.swap_space(mut db: Db, mut s: Space) {
 pub fn Db.take(mut db: Db, key: Vec<u8>) -> Option<Item> {
     let value: Value = match db.kind(key) {
         .Missing => return .None,
-        // Left for `remove_key` to drop: it is how a string is known to exist.
-        .Str => .Str(db.strs.get_cloned(key) ?? []),
+        .Str => .Str(db.strs.remove(key) ?? []),
         .List => .List(db.lists.remove(key) ?? Rope.new()),
         .Hash => .Hash(db.hashes.remove(key) ?? Dict.new(), db.hexp.remove(key) ?? Map.new()),
         .Set => .Set(db.sets.remove(key) ?? Dict.new()),
         .ZSet => .ZSet(db.zsets.remove(key) ?? ZSet.new()),
         .Stream => .Stream(db.streams.remove(key) ?? Stream.new(), db.groups.remove(key) ?? Map.new()),
     }
-    let expires = db.expires.get_cloned(key)
-    let _ = db.remove_key(key)
+    let expires = db.expires.remove(key)
+    db.touch(key)
+    db.dirty = true
     .Some(Item { value, expires })
 }
 
@@ -321,23 +349,20 @@ pub fn Db.copy_of(mut db: Db, key: Vec<u8>) -> Option<Item> {
 pub fn Db.place(mut db: Db, key: Vec<u8>, move item: Item) {
     let _ = db.remove_key(key)
     let Item { value, expires } = move item
-    let kind: Kind = match move value {
-        .Str(s) => { db.strs.insert(key, s); .Str }
-        .List(l) => { db.lists.insert(key, move l); .List }
+    match move value {
+        .Str(s) => db.strs.insert(key, s),
+        .List(l) => db.lists.insert(key, move l),
         .Hash(h, times) => {
             db.hashes.insert(key, move h)
             if times.len() > 0 { db.hexp.insert(key, move times) }
-            .Hash
         }
-        .Set(s) => { db.sets.insert(key, move s); .Set }
-        .ZSet(z) => { db.zsets.insert(key, move z); .ZSet }
+        .Set(s) => db.sets.insert(key, move s),
+        .ZSet(z) => db.zsets.insert(key, move z),
         .Stream(s, groups) => {
             db.streams.insert(key, move s)
             db.groups.insert(key, move groups)
-            .Stream
         }
     }
-    if kind != .Str { db.kinds.insert(key, kind) }
     if expires is .Some(at) { db.expires.insert(key, at) }
     db.touch(key)
     db.dirty = true
@@ -346,20 +371,26 @@ pub fn Db.place(mut db: Db, key: Vec<u8>, move item: Item) {
 /// Stores `value` at `key` without an expiry.
 pub fn Db.put_value(mut db: Db, key: Vec<u8>, move value: Value) { db.place(key, Item { value: move value, expires: .None }) }
 
-/// The type at `key` when it is missing or `want`; anything else is WRONGTYPE.
-pub fn Db.expect(mut db: Db, key: Vec<u8>, want: Kind) -> bool fails { CmdError } {
-    let kind = db.kind(key)
-    if kind != .Missing && kind != want { fail wrong_type() }
-    kind != .Missing
+/// Whether `key` holds a `want`; anything else but a missing key is WRONGTYPE.
+pub fn Db.expect(mut db: Db, key: Vec<u8>, want: Kind) -> bool fails { CmdError } { db.locate(key, want)?.is_some() }
+
+/// The slot of `key` in the map of type `want`, or none when it is missing; any other type is WRONGTYPE.
+pub fn Db.locate(mut db: Db, key: Vec<u8>, want: Kind) -> Option<u64> fails { CmdError } {
+    db.drop_expired(key)
+    let at = db.slot(key, want)
+    if at.is_none() && (if want == .Str { db.other_kind(key) } else { db.stored_kind(key) }) != .Missing { fail wrong_type() }
+    at
 }
 
 priv fn wrong_type() -> CmdError { CmdError { msg: "WRONGTYPE Operation against a key holding the wrong kind of value" } }
 
 /// Creates the container at `key` when missing and returns its slot in that type's map.
 pub fn Db.open(mut db: Db, key: Vec<u8>, want: Kind) -> u64 fails { CmdError } requires want != .Missing && want != .Str {
-    if !db.expect(key, want)? { db.kinds.insert(key, want) }
+    let at = db.locate(key, want)?
     db.dirty = true
     db.touch(key)
+    // A stream always has its groups.
+    if at is .Some(i) { return i }
     match want {
         .List => db.lists.ensure(key, Rope.new()),
         .Hash => db.hashes.ensure(key, Dict.new()),
@@ -371,18 +402,6 @@ pub fn Db.open(mut db: Db, key: Vec<u8>, want: Kind) -> u64 fails { CmdError } r
         }
         .Missing | .Str => 0,
     }
-}
-
-/// Redis deletes a container that becomes empty (streams stay).
-pub fn Db.drop_if_empty(mut db: Db, key: Vec<u8>) {
-    let empty = match db.kinds.get_cloned(key) ?? .Missing {
-        .List => db.lists.get_view(key) is .Some(v) && v.len() == 0,
-        .Hash => db.hashes.get_view(key) is .Some(v) && v.len() == 0,
-        .Set => db.sets.get_view(key) is .Some(v) && v.len() == 0,
-        .ZSet => db.zsets.get_view(key) is .Some(v) && v.len() == 0,
-        .Missing | .Str | .Stream => false,
-    }
-    if empty { let _ = db.remove_key(key) }
 }
 
 pub fn Db.set_string(mut db: Db, key: Vec<u8>, value: [u8]) {

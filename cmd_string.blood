@@ -7,7 +7,7 @@ priv fn read_string(mut db: Db, key: Vec<u8>) -> Option<Vec<u8>> fails { CmdErro
 
 /// Reads a string without copying it: its entry in `strs`.
 priv fn string_entry(mut db: Db, key: Vec<u8>) -> Option<u64> fails { CmdError } {
-    if db.expect(key, .Str)? { db.strs.index_of_opt(key) } else { .None }
+    db.locate(key, .Str)?
 }
 
 priv fn set_with_options(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {

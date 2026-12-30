@@ -49,7 +49,7 @@ priv fn delete_field(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> bool fails { C
     let all = db.hashes.values_view_mut()
     // Redis keeps field order only while the hash is small.
     let _ = if all[i].len() <= 128 { all[i].shift_remove(field) } else { all[i].remove(field) }
-    db.drop_if_empty(key)
+    if all[i].is_empty() { let _ = db.remove_key(key) }
     true
 }
 

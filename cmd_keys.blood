@@ -51,7 +51,8 @@ priv fn keys_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cm
             need(a, 2)?
             let n: i64 = 0
             for i in 1..a.len() {
-                if db.kind(a[i]) != .Missing && db.remove_key(a[i]) { n += 1 }
+                db.drop_expired(a[i])
+                if db.remove_key(a[i]) { n += 1 }
             }
             .Int(n)
         }

@@ -34,7 +34,7 @@ priv fn z_delete(mut db: Db, key: Vec<u8>, members: [Vec<u8>]) -> i64 fails { Cm
         let i = db.open(key, .ZSet)?
         let all = db.zsets.values_view_mut()
         for m in members { if all[i].remove(m) { n += 1 } }
-        db.drop_if_empty(key)
+        if all[i].is_empty() { let _ = db.remove_key(key) }
     }
     n
 }

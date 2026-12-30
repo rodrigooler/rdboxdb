@@ -14,6 +14,10 @@ pub fn Table.len<T>(t: Table<T>) -> u64 { t.items.len() }
 
 pub fn Table.index_of_opt<T>(t: Table<T>, k: [u8]) -> Option<u64> { t.names.index_of_opt(k) }
 
+/// `index_of_opt` for a `k` whose `dict_hash` is known.
+@inline(always)
+pub fn Table.find<T>(t: Table<T>, k: [u8], hash: u64) -> Option<u64> { t.names.find(k, hash) }
+
 pub fn Table.contains<T>(t: Table<T>, k: [u8]) -> bool { t.names.contains(k) }
 
 pub fn Table.get_view<T>(t: Table<T>, k: [u8]) -> Option<view T> {
