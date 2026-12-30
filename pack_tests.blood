@@ -40,6 +40,8 @@ test "Rope works from both ends across chunks and past one chunk per item" {
     assert(l.len() == 0)
 }
 
+priv fn leaves(z: ZSet) -> u64 { if z.big is .Some(b) { b.view().leaves.len() } else { 0 } }
+
 test "ZSet keeps its order while leaves split, empty and merge" {
     let z = ZSet.new()
     // 1000 members in a shuffled order, every score shared by two.
@@ -47,7 +49,7 @@ test "ZSet keeps its order while leaves split, empty and merge" {
         let n = i * 387 % 1000
         z.put(k(n), (n / 2).to_f64())
     }
-    assert(z.big[0].leaves.len() > 1)
+    assert(leaves(z) > 1)
     for i in 0..1000 { assert(z.rank((i / 2).to_f64(), k(i)) == i) }
     assert(z.below(100.0, false) == 200)
     assert(z.below(100.0, true) == 202)
@@ -56,7 +58,7 @@ test "ZSet keeps its order while leaves split, empty and merge" {
     for i in 0..1000 { if i % 10 != 0 { assert(z.remove(k(i))) } }
     assert(!z.remove(k(1)))
     assert(z.len() == 100)
-    assert(z.big[0].leaves.len() < 5)
+    assert(leaves(z) < 5)
     let all = z.range(0, 100)
     assert(all.len() == 100)
     for i in 0..50 {
@@ -133,6 +135,45 @@ test "Rope agrees with a Vec at both ends, small and long" {
             }
             assert(l.len() == v.len())
             assert(l.all() == v)
+        }
+    }
+}
+
+test "ZSet agrees with a sorted Vec, small and indexed" {
+    for limit in [5u64, 16, 40] {
+        let z = ZSet.new()
+        let v: Vec<(u64, Vec<u8>)> = []
+        let seed: u64 = 13
+        for _ in 0..3000 {
+            seed = (seed * 48271) % 2147483647
+            let m = k(seed / 16 % limit)
+            // Scores of zero to two bytes, with ties.
+            let score = [0u64, 1, 1, 200, 300, 70000][seed / 4096 % 6]
+            let had = v.find_index { x => x.1 == m }
+            if had is .Some(i) { let _ = v.swap_remove(i) ?? (0, []) }
+            if seed % 3 == 0 {
+                assert(z.remove(m) == had.is_some())
+            } else {
+                z.put(m, score.to_f64())
+                v.push((score, m.clone()))
+            }
+            v.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+            assert(z.len() == v.len() && z.is_empty() == (v.len() == 0))
+            let all = z.range(0, 99)
+            assert(all.len() == v.len())
+            for i in 0..v.len() {
+                assert(all[i].member == v[i].1 && all[i].score == v[i].0.to_f64())
+                assert(z.rank(v[i].0.to_f64(), v[i].1) == i)
+            }
+            let from = std.num.min(seed % 9, v.len())
+            assert(z.range(from, from + 2).len() == std.num.min(2, v.len() - from))
+            let low: u64 = 0
+            let ties: u64 = 0
+            for x in v {
+                if x.0 < 200 { low += 1 }
+                if x.0 <= 200 { ties += 1 }
+            }
+            assert(z.below(200.0, false) == low && z.below(200.0, true) == ties)
         }
     }
 }

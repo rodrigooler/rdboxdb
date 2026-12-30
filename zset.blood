@@ -3,7 +3,7 @@ namespace rdbx
 /// A leaf splits in two past this many items.
 priv const LEAF: u64 = 256
 
-/// Up to this many members a `ZSet` is only its arena and their order, without an index.
+/// Up to this many members and `SMALL_BYTES`, a `ZSet` is only its arena, without an index.
 priv const SMALL_ZSET: u64 = 16
 
 /// The score size that stands for the eight bytes of an `f64`; below it, a whole number of that many bytes.
@@ -13,13 +13,10 @@ priv const RAW: u64 = 8
 /// by its record's offset, and its score is stored nowhere else.
 // shortcut: a rank adds up the lengths of the leaves before it, about 5000 per million members; add a tree over them if a test ever ranks far larger sets.
 pub struct ZSet {
+    /// While there is no index, the records in `(score, member)` order and nothing else.
     priv data: Vec<u8>
-    /// Offsets in `(score, member)` order, while there is no index.
-    priv order: Vec<u32>
-    /// The index of a set past `SMALL_ZSET`: none or one. A `Vec` because an `Option` cannot be changed in place.
-    priv big: Vec<ZIndex>
-    /// Bytes of `data` no record uses.
-    priv dead: u64
+    /// Changed as in `Dict`.
+    priv big: Option<Box<ZIndex>>
 }
 
 priv struct ZIndex {
@@ -28,6 +25,8 @@ priv struct ZIndex {
     slots: Vec<u32>
     bits: u64
     count: u64
+    /// Bytes of `data` no record uses.
+    dead: u64
     /// The order, as the leaves of a B+ tree; `tops` holds each one's highest score, which is all a search needs above them.
     leaves: Vec<Vec<u32>>
     tops: Vec<f64>
@@ -39,9 +38,20 @@ priv struct Spot { run: u64, at: u64 }
 @derive(Copy)
 priv struct ZRecord { size: u64, score: u64, member: u64, end: u64 }
 
-pub fn ZSet.new() -> ZSet { ZSet { data: [], order: [], big: [], dead: 0 } }
+pub fn ZSet.new() -> ZSet { ZSet { data: [], big: .None } }
 
-pub fn ZSet.len(z: ZSet) -> u64 { if z.big.len() == 0 { z.order.len() } else { z.big[0].count } }
+pub fn ZSet.len(z: ZSet) -> u64 {
+    if z.big is .Some(b) { return b.view().count }
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < z.data.len() {
+        at = z_record(z.data, at).end
+        n += 1
+    }
+    n
+}
+
+pub fn ZSet.is_empty(z: ZSet) -> bool { z.data.len() == 0 }
 
 /// How many bytes the whole number `x` takes, or `RAW` for any other score.
 priv fn score_size(x: f64) -> u64 {
@@ -57,102 +67,109 @@ priv fn write_score(mut data: Vec<u8>, at: u64, size: u64, x: f64) {
     for i in 0..size { data[at + i] = (bits >> (8 * i)).to_u8() }
 }
 
-priv fn z_record(z: ZSet, off: u64) -> ZRecord {
-    let size = z.data[off].to_u64()
-    let klen = read_len(z.data, off + 1)
+priv fn z_record(data: [u8], off: u64) -> ZRecord {
+    let size = data[off].to_u64()
+    let klen = read_len(data, off + 1)
     let member = klen.1 + size
     ZRecord { size, score: klen.1, member, end: member + klen.0 }
 }
 
-priv fn score_at(z: ZSet, off: u64) -> f64 {
-    let size = z.data[off].to_u64()
-    let at = if z.data[off + 1] < 255 { off + 2 } else { off + 6 }
-    if size == RAW { return std.f64.from_bits(std.bytes.load_u64_le(z.data, at)) }
+priv fn score_at(data: [u8], off: u64) -> f64 {
+    let size = data[off].to_u64()
+    let at = if data[off + 1] < 255 { off + 2 } else { off + 6 }
+    if size == RAW { return std.f64.from_bits(std.bytes.load_u64_le(data, at)) }
     // A whole load past the last record would leave the arena.
-    if at + 8 <= z.data.len() { return (std.bytes.load_u64_le(z.data, at) & ((1 << (8 * size)) - 1)).to_f64() }
+    if at + 8 <= data.len() { return (std.bytes.load_u64_le(data, at) & ((1 << (8 * size)) - 1)).to_f64() }
     let n: u64 = 0
-    for i in 0..size { n |= z.data[at + i].to_u64() << (8 * i) }
+    for i in 0..size { n |= data[at + i].to_u64() << (8 * i) }
     n.to_f64()
 }
 
-priv fn member_view(z: ZSet, off: u64) -> [u8] {
-    let r = z_record(z, off)
-    z.data.view_of()[r.member..r.end]
+priv fn member_view(data: [u8], off: u64) -> [u8] {
+    let r = z_record(data, off)
+    data[r.member..r.end]
 }
 
 /// The offset of the member's record.
 priv fn z_offset(z: ZSet, member: [u8]) -> Option<u64> {
-    if z.big.len() == 0 {
-        for off in z.order { if std.bytes.eq(member_view(z, off.to_u64()), member) { return .Some(off.to_u64()) } }
-        return .None
+    if z.big is .Some(b) { return big_offset(z.data, b.view(), member) }
+    let at: u64 = 0
+    while at < z.data.len() {
+        let r = z_record(z.data, at)
+        if std.bytes.eq(z.data.view_of()[r.member..r.end], member) { return .Some(at) }
+        at = r.end
     }
-    let mask = z.big[0].slots.len() - 1
-    let low = (1 << z.big[0].bits) - 1
+    .None
+}
+
+priv fn big_offset(data: [u8], ix: ZIndex, member: [u8]) -> Option<u64> {
+    let mask = ix.slots.len() - 1
+    let low = (1 << ix.bits) - 1
     let hash = dict_hash(member)
     let want = (hash >> 32).to_u32() & ~low.to_u32()
     let s = hash & mask
     loop {
-        let e = z.big[0].slots[s]
+        let e = ix.slots[s]
         if e == 0 { return .None }
         if e & ~low.to_u32() == want {
             let off = (e.to_u64() & low) - 1
-            if std.bytes.eq(member_view(z, off), member) { return .Some(off) }
+            if std.bytes.eq(member_view(data, off), member) { return .Some(off) }
         }
         s = (s + 1) & mask
     }
 }
 
 pub fn ZSet.score(z: ZSet, member: [u8]) -> Option<f64> {
-    if z_offset(z, member) is .Some(off) { .Some(score_at(z, off)) } else { .None }
+    if z_offset(z, member) is .Some(off) { .Some(score_at(z.data, off)) } else { .None }
 }
 
 /// Puts the record at `off` in the hash index.
-priv fn z_index(mut z: ZSet, off: u64) {
-    let hash = dict_hash(member_view(z, off))
-    let mask = z.big[0].slots.len() - 1
+priv fn z_index(data: [u8], mut ix: ZIndex, off: u64) {
+    let hash = dict_hash(member_view(data, off))
+    let mask = ix.slots.len() - 1
     let s = hash & mask
-    while z.big[0].slots[s] != 0 { s = (s + 1) & mask }
-    let low = ((1 << z.big[0].bits) - 1).to_u32()
-    z.big[0].slots[s] = ((hash >> 32).to_u32() & ~low) | (off + 1).to_u32()
+    while ix.slots[s] != 0 { s = (s + 1) & mask }
+    let low = ((1 << ix.bits) - 1).to_u32()
+    ix.slots[s] = ((hash >> 32).to_u32() & ~low) | (off + 1).to_u32()
 }
 
 /// Rebuilds the hash index for the current members and arena.
-priv fn z_reindex(mut z: ZSet) {
+priv fn z_reindex(data: [u8], mut ix: ZIndex) {
     let size: u64 = 32
-    while z.big[0].count * 5 >= size * 4 { size *= 2 }
+    while ix.count * 5 >= size * 4 { size *= 2 }
     // Twice the arena, so that this happens again only once it has doubled.
     let bits: u64 = 16
-    while bits < 32 && z.data.len() * 2 >= 1 << bits { bits += 1 }
-    z.big[0].bits = bits
+    while bits < 32 && data.len() * 2 >= 1 << bits { bits += 1 }
+    ix.bits = bits
     // Free the old table before the new one is made.
-    z.big[0].slots = []
-    z.big[0].slots = Vec.filled(size, 0)
-    for r in 0..z.big[0].leaves.len() {
-        for at in 0..z.big[0].leaves[r].len() {
-            let off = z.big[0].leaves[r][at].to_u64()
-            z_index(mut z, off)
+    ix.slots = []
+    ix.slots = Vec.filled(size, 0)
+    for r in 0..ix.leaves.len() {
+        for at in 0..ix.leaves[r].len() {
+            let off = ix.leaves[r][at].to_u64()
+            z_index(data, mut ix, off)
         }
     }
 }
 
 /// Takes the record at `off` out of the hash index, shifting back the entries probing had pushed past it.
-priv fn z_unindex(mut z: ZSet, off: u64) {
-    let mask = z.big[0].slots.len() - 1
-    let low = (1 << z.big[0].bits) - 1
-    let hole = dict_hash(member_view(z, off)) & mask
-    while z.big[0].slots[hole].to_u64() & low != off + 1 { hole = (hole + 1) & mask }
+priv fn z_unindex(data: [u8], mut ix: ZIndex, off: u64) {
+    let mask = ix.slots.len() - 1
+    let low = (1 << ix.bits) - 1
+    let hole = dict_hash(member_view(data, off)) & mask
+    while ix.slots[hole].to_u64() & low != off + 1 { hole = (hole + 1) & mask }
     let s = (hole + 1) & mask
     loop {
-        let e = z.big[0].slots[s]
+        let e = ix.slots[s]
         if e == 0 { break }
-        let want = dict_hash(member_view(z, (e.to_u64() & low) - 1)) & mask
+        let want = dict_hash(member_view(data, (e.to_u64() & low) - 1)) & mask
         if ((s + mask + 1 - want) & mask) >= ((s + mask + 1 - hole) & mask) {
-            z.big[0].slots[hole] = e
+            ix.slots[hole] = e
             hole = s
         }
         s = (s + 1) & mask
     }
-    z.big[0].slots[hole] = 0
+    ix.slots[hole] = 0
 }
 
 /// The first of `n` positions that is not `before`.
@@ -169,219 +186,266 @@ priv fn first_after(n: u64, before: u64 -> bool) -> u64 {
 
 /// Whether an item of score `have` at `off` sorts before `(score, member)`.
 @inline
-priv fn z_less(z: ZSet, have: f64, off: u32, score: f64, member: [u8]) -> bool {
-    have < score || (have == score && member_view(z, off.to_u64()).cmp(member) is .Less)
+priv fn z_less(data: [u8], have: f64, off: u32, score: f64, member: [u8]) -> bool {
+    have < score || (have == score && member_view(data, off.to_u64()).cmp(member) is .Less)
 }
 
-priv fn leaf_spot(z: ZSet, leaf: [u32], score: f64, member: [u8]) -> u64 {
-    first_after(leaf.len()) { at => z_less(z, score_at(z, leaf[at].to_u64()), leaf[at], score, member) }
+priv fn leaf_spot(data: [u8], leaf: [u32], score: f64, member: [u8]) -> u64 {
+    first_after(leaf.len()) { at => z_less(data, score_at(data, leaf[at].to_u64()), leaf[at], score, member) }
 }
 
 /// Where the first item not before `(score, member)` is; past the last run when there is none.
-priv fn z_spot(z: ZSet, score: f64, member: [u8]) -> Spot {
-    if z.big.len() == 0 { return Spot { run: 0, at: leaf_spot(z, z.order, score, member) } }
-    let runs = z.big[0].leaves.len()
-    let run = first_after(runs) { r => z_less(z, z.big[0].tops[r], z.big[0].leaves[r][z.big[0].leaves[r].len() - 1], score, member) }
+priv fn z_spot(data: [u8], ix: ZIndex, score: f64, member: [u8]) -> Spot {
+    let runs = ix.leaves.len()
+    let run = first_after(runs) { r => z_less(data, ix.tops[r], ix.leaves[r][ix.leaves[r].len() - 1], score, member) }
     if run == runs { return Spot { run, at: 0 } }
-    Spot { run, at: leaf_spot(z, z.big[0].leaves[run], score, member) }
+    Spot { run, at: leaf_spot(data, ix.leaves[run], score, member) }
 }
 
 /// Sets the top score of leaf `run` from its last item.
-priv fn z_top(mut z: ZSet, run: u64) {
-    let last = z.big[0].leaves[run].len() - 1
-    let top = score_at(z, z.big[0].leaves[run][last].to_u64())
-    z.big[0].tops[run] = top
+priv fn z_top(data: [u8], mut ix: ZIndex, run: u64) {
+    let last = ix.leaves[run].len() - 1
+    let top = score_at(data, ix.leaves[run][last].to_u64())
+    ix.tops[run] = top
 }
 
 /// Puts the record at `off` in the order.
-priv fn z_link(mut z: ZSet, off: u64, score: f64) {
-    let spot = z_spot(z, score, member_view(z, off))
-    if z.big.len() == 0 {
-        try { z.order.insert_copy(spot.at, off.to_u32())? } catch { std.NotFound { .. } => assert(false) }
-        return
-    }
-    let last = spot.run == z.big[0].leaves.len()
-    if last && (spot.run == 0 || z.big[0].leaves[spot.run - 1].len() == LEAF) {
+priv fn z_link(data: [u8], mut ix: ZIndex, off: u64, score: f64) {
+    let spot = z_spot(data, ix, score, member_view(data, off))
+    let last = spot.run == ix.leaves.len()
+    if last && (spot.run == 0 || ix.leaves[spot.run - 1].len() == LEAF) {
         // Members that arrive in order fill their leaves, instead of leaving halves behind.
-        z.big[0].leaves.push([off.to_u32()])
-        z.big[0].tops.push(score)
+        ix.leaves.push([off.to_u32()])
+        ix.tops.push(score)
         return
     }
     let run = if last { spot.run - 1 } else { spot.run }
-    let at = if last { z.big[0].leaves[run].len() } else { spot.at }
-    if z.big[0].leaves[run].len() == LEAF {
+    let at = if last { ix.leaves[run].len() } else { spot.at }
+    if ix.leaves[run].len() == LEAF {
         let half = LEAF / 2
-        let next = z.big[0].leaves[run].view_of()[half..].to_vec()
-        z.big[0].leaves[run].truncate(half)
-        let top = z.big[0].tops[run]
+        let next = ix.leaves[run].view_of()[half..].to_vec()
+        ix.leaves[run].truncate(half)
+        let top = ix.tops[run]
         try {
-            z.big[0].leaves.insert(run + 1, move next)?
-            z.big[0].tops.insert_copy(run + 1, top)?
+            ix.leaves.insert(run + 1, move next)?
+            ix.tops.insert_copy(run + 1, top)?
         } catch { std.NotFound { .. } => assert(false) }
-        z_top(mut z, run)
+        z_top(data, mut ix, run)
         if at > half {
             run += 1
             at -= half
         }
     }
-    try { z.big[0].leaves[run].insert_copy(at, off.to_u32())? } catch { std.NotFound { .. } => assert(false) }
-    if at + 1 == z.big[0].leaves[run].len() { z.big[0].tops[run] = score }
+    try { ix.leaves[run].insert_copy(at, off.to_u32())? } catch { std.NotFound { .. } => assert(false) }
+    if at + 1 == ix.leaves[run].len() { ix.tops[run] = score }
 }
 
 /// Takes the record at `off` out of the order.
-priv fn z_unlink(mut z: ZSet, off: u64) {
-    let spot = z_spot(z, score_at(z, off), member_view(z, off))
+priv fn z_unlink(data: [u8], mut ix: ZIndex, off: u64) {
+    let spot = z_spot(data, ix, score_at(data, off), member_view(data, off))
     try {
-        if z.big.len() == 0 {
-            let _ = z.order.remove_copy(spot.at)?
-            return
-        }
-        let _ = z.big[0].leaves[spot.run].remove_copy(spot.at)?
-        let left = z.big[0].leaves[spot.run].len()
+        let _ = ix.leaves[spot.run].remove_copy(spot.at)?
+        let left = ix.leaves[spot.run].len()
         if left == 0 {
-            let _ = z.big[0].leaves.remove(spot.run)?
-            let _ = z.big[0].tops.remove_copy(spot.run)?
-        } else if spot.run + 1 < z.big[0].leaves.len() && left + z.big[0].leaves[spot.run + 1].len() <= LEAF / 2 {
-            let next = z.big[0].leaves.remove(spot.run + 1)?
-            z.big[0].leaves[spot.run].append_copy(next)
+            let _ = ix.leaves.remove(spot.run)?
+            let _ = ix.tops.remove_copy(spot.run)?
+        } else if spot.run + 1 < ix.leaves.len() && left + ix.leaves[spot.run + 1].len() <= LEAF / 2 {
+            let next = ix.leaves.remove(spot.run + 1)?
+            ix.leaves[spot.run].append_copy(next)
             // The merged leaf ends where the second one did.
-            let _ = z.big[0].tops.remove_copy(spot.run)?
+            let _ = ix.tops.remove_copy(spot.run)?
         } else if spot.at == left {
-            z_top(mut z, spot.run)
+            z_top(data, mut ix, spot.run)
         }
     } catch { std.NotFound { .. } => assert(false) }
 }
 
 /// Copies the live records into a fresh arena, in order, once over half of it is garbage.
-priv fn z_compact(mut z: ZSet) {
-    if z.dead < 4096 || z.dead * 2 < z.data.len() { return }
-    let next: Vec<u8> = Vec.with_capacity(z.data.len() - z.dead)
-    if z.big.len() == 0 {
-        for i in 0..z.order.len() { z.order[i] = move_record(z, z.order[i], mut next) }
-    } else {
-        for r in 0..z.big[0].leaves.len() {
-            for i in 0..z.big[0].leaves[r].len() {
-                let to = move_record(z, z.big[0].leaves[r][i], mut next)
-                z.big[0].leaves[r][i] = to
-            }
+priv fn z_compact(mut data: Vec<u8>, mut ix: ZIndex) {
+    if ix.dead < 4096 || ix.dead * 2 < data.len() { return }
+    let next: Vec<u8> = Vec.with_capacity(data.len() - ix.dead)
+    for r in 0..ix.leaves.len() {
+        for i in 0..ix.leaves[r].len() {
+            let off = ix.leaves[r][i].to_u64()
+            ix.leaves[r][i] = next.len().to_u32()
+            next.push_bytes(data.view_of()[off..z_record(data, off).end])
         }
     }
-    z.data = move next
-    z.dead = 0
-    if z.big.len() > 0 { z_reindex(mut z) }
+    data = move next
+    ix.dead = 0
+    z_reindex(data, mut ix)
 }
 
-priv fn move_record(z: ZSet, off: u32, mut next: Vec<u8>) -> u32 {
-    let to = next.len().to_u32()
-    next.push_bytes(z.data.view_of()[off.to_u64()..z_record(z, off.to_u64()).end])
-    to
+/// Puts `bytes` in the place of `[from, end)`.
+priv fn splice(mut data: Vec<u8>, from: u64, end: u64, bytes: [u8]) {
+    let tail = data.view_of()[end..].to_vec()
+    data.truncate(from)
+    data.push_bytes(bytes)
+    data.push_bytes(tail)
+}
+
+/// Takes the record at `off` out, leaving `count` at 0 when it was the last.
+priv fn big_remove(mut data: Vec<u8>, mut ix: ZIndex, off: u64) {
+    z_unlink(data, mut ix, off)
+    z_unindex(data, mut ix, off)
+    ix.dead += z_record(data, off).end - off
+    ix.count -= 1
+    if ix.slots.len() > 64 && ix.count * 8 < ix.slots.len() { z_reindex(data, mut ix) }
+    z_compact(mut data, mut ix)
 }
 
 pub fn ZSet.remove(mut z: ZSet, member: [u8]) -> bool {
     let .Some(off) = z_offset(z, member) else { return false }
-    z_unlink(mut z, off)
-    if z.len() == 0 || (z.big.len() > 0 && z.big[0].count == 1) {
-        z = ZSet.new()
-        return true
+    if move z.big.take() is .Some(b) {
+        let ix = b.view_of_mut()
+        big_remove(mut z.data, mut ix[0], off)
+        if ix[0].count == 0 { z.data = [] } else { z.big = .Some(move b) }
+    } else {
+        splice(mut z.data, off, z_record(z.data, off).end, b"")
     }
-    z.dead += z_record(z, off).end - off
-    if z.big.len() > 0 {
-        z_unindex(mut z, off)
-        z.big[0].count -= 1
-        if z.big[0].slots.len() > 64 && z.big[0].count * 8 < z.big[0].slots.len() { z_reindex(mut z) }
-    }
-    z_compact(mut z)
     true
 }
 
+/// Appends a record and returns where it starts.
+priv fn z_append(mut data: Vec<u8>, member: [u8], score: f64) -> u64 {
+    let off = data.len()
+    let size = score_size(score)
+    make_room(mut data, member.len() + 14)
+    data.push(size.to_u8())
+    write_len(mut data, member.len())
+    let at = data.len()
+    for _ in 0..size { data.push(0) }
+    write_score(mut data, at, size, score)
+    data.push_bytes(member)
+    off
+}
+
 pub fn ZSet.put(mut z: ZSet, member: [u8], score: f64) {
-    if z_offset(z, member) is .Some(off) {
-        // The same score again changes nothing; bits, since 0 and -0 are equal but print apart.
-        if score_at(z, off).to_bits() == score.to_bits() { return }
-        let r = z_record(z, off)
-        let need = score_size(score)
-        if r.size == RAW || need <= r.size {
-            z_unlink(mut z, off)
-            write_score(mut z.data, r.score, r.size, score)
-            z_link(mut z, off, score)
+    let had = z_offset(z, member)
+    // The same score again changes nothing; bits, since 0 and -0 are equal but print apart.
+    if had is .Some(off) && score_at(z.data, off).to_bits() == score.to_bits() { return }
+    let .Some(b) = z.big.take() else {
+        if had is .Some(off) { splice(mut z.data, off, z_record(z.data, off).end, b"") }
+        small_put(mut z, member, score)
+        return
+    }
+    let ix = b.view_of_mut()
+    big_put(mut z.data, mut ix[0], had, member, score)
+    z.big = .Some(move b)
+}
+
+priv fn big_put(mut data: Vec<u8>, mut ix: ZIndex, had: Option<u64>, member: [u8], score: f64) {
+    if had is .Some(off) {
+        let r = z_record(data, off)
+        if r.size == RAW || score_size(score) <= r.size {
+            z_unlink(data, mut ix, off)
+            write_score(mut data, r.score, r.size, score)
+            z_link(data, mut ix, off, score)
             return
         }
         // It outgrew its record.
-        let _ = z.remove(member)
+        big_remove(mut data, mut ix, off)
     }
-    let off = z.data.len()
-    let size = score_size(score)
-    make_room(mut z.data, member.len() + 14)
-    z.data.push(size.to_u8())
-    write_len(mut z.data, member.len())
-    let at = z.data.len()
-    for _ in 0..size { z.data.push(0) }
-    write_score(mut z.data, at, size, score)
-    z.data.push_bytes(member)
-    z_link(mut z, off, score)
-    if z.big.len() == 0 {
-        if z.order.len() <= SMALL_ZSET { return }
-        let top = score_at(z, z.order[z.order.len() - 1].to_u64())
-        z.big = Vec.with_capacity(1)
-        z.big.push(ZIndex { slots: [], bits: 0, count: z.order.len(), leaves: [std.mem.take(mut z.order)], tops: [top] })
-        z_reindex(mut z)
-        return
-    }
-    z.big[0].count += 1
-    if z.big[0].count * 5 >= z.big[0].slots.len() * 4 || (z.big[0].bits < 32 && z.data.len() >= 1 << z.big[0].bits) {
-        z_reindex(mut z)
+    let off = z_append(mut data, member, score)
+    z_link(data, mut ix, off, score)
+    ix.count += 1
+    if ix.count * 5 >= ix.slots.len() * 4 || (ix.bits < 32 && data.len() >= 1 << ix.bits) {
+        z_reindex(data, mut ix)
     } else {
-        z_index(mut z, off)
+        z_index(data, mut ix, off)
     }
 }
 
-priv fn z_before(z: ZSet, run: u64) -> u64 {
+/// Adds a member that is absent, and the index once the set is no longer small.
+priv fn small_put(mut z: ZSet, member: [u8], score: f64) {
+    let at: u64 = 0
+    while at < z.data.len() && z_less(z.data, score_at(z.data, at), at.to_u32(), score, member) { at = z_record(z.data, at).end }
+    let tail = z.data.view_of()[at..].to_vec()
+    z.data.truncate(at)
+    let _ = z_append(mut z.data, member, score)
+    z.data.push_bytes(tail)
+    let count = z.len()
+    if count <= SMALL_ZSET && z.data.len() <= SMALL_BYTES { return }
+    let ix = ZIndex { slots: [], bits: 0, count, dead: 0, leaves: [], tops: [] }
+    let off: u64 = 0
+    while off < z.data.len() {
+        z_link(z.data, mut ix, off, score_at(z.data, off))
+        off = z_record(z.data, off).end
+    }
+    z_reindex(z.data, mut ix)
+    z.big = .Some(Box.new(move ix))
+}
+
+priv fn z_before(ix: ZIndex, run: u64) -> u64 {
     let n: u64 = 0
-    for r in 0..run { n += z.big[0].leaves[r].len() }
+    for r in 0..run { n += ix.leaves[r].len() }
     n
 }
 
 /// How many members sort before `(score, member)`.
 pub fn ZSet.rank(z: ZSet, score: f64, member: [u8]) -> u64 {
-    let spot = z_spot(z, score, member)
-    z_before(z, spot.run) + spot.at
+    if z.big is .Some(b) {
+        let spot = z_spot(z.data, b.view(), score, member)
+        return z_before(b.view(), spot.run) + spot.at
+    }
+    small_rank(z.data) { off => z_less(z.data, score_at(z.data, off), off.to_u32(), score, member) }
+}
+
+/// How many records of a small set, from the lowest, are `before`.
+@inline(always)
+priv fn small_rank(data: [u8], before: u64 -> bool) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < data.len() && before(at) {
+        at = z_record(data, at).end
+        n += 1
+    }
+    n
 }
 
 /// How many members have a score below `value`, or equal to it too when `ties`.
 pub fn ZSet.below(z: ZSet, value: f64, ties: bool) -> u64 {
-    if z.big.len() == 0 { return leaf_below(z, z.order, value, ties) }
-    let run = first_after(z.big[0].tops.len()) { r => z.big[0].tops[r] < value || (ties && z.big[0].tops[r] == value) }
-    if run == z.big[0].leaves.len() { return z.len() }
-    z_before(z, run) + leaf_below(z, z.big[0].leaves[run], value, ties)
+    let .Some(b) = z.big else { return small_rank(z.data) { off => score_below(score_at(z.data, off), value, ties) } }
+    let ix = b.view()
+    let run = first_after(ix.tops.len()) { r => score_below(ix.tops[r], value, ties) }
+    if run == ix.leaves.len() { return ix.count }
+    z_before(ix, run) + first_after(ix.leaves[run].len()) { at => score_below(score_at(z.data, ix.leaves[run][at].to_u64()), value, ties) }
 }
 
-priv fn leaf_below(z: ZSet, leaf: [u32], value: f64, ties: bool) -> u64 {
-    first_after(leaf.len()) { at =>
-        let score = score_at(z, leaf[at].to_u64())
-        score < value || (ties && score == value)
-    }
-}
+@inline
+priv fn score_below(score: f64, value: f64, ties: bool) -> bool { score < value || (ties && score == value) }
 
 /// The members ranked `[from, to)`, lowest first.
 pub fn ZSet.range(z: ZSet, from: u64, to: u64) -> Vec<ZItem> {
-    let end = std.num.min(to, z.len())
-    if from >= end { return [] }
-    let out: Vec<ZItem> = Vec.with_capacity(end - from)
-    if z.big.len() == 0 {
-        push_items(z, z.order.view_of()[from..end], mut out)
+    let .Some(b) = z.big else {
+        let out: Vec<ZItem> = Vec.with_capacity(if to > from { std.num.min(to - from, SMALL_ZSET) } else { 0 })
+        let at: u64 = 0
+        for i in 0..to {
+            if at >= z.data.len() { break }
+            let r = z_record(z.data, at)
+            if i >= from { out.push(ZItem { score: score_at(z.data, at), member: z.data.view_of()[r.member..r.end].to_vec() }) }
+            at = r.end
+        }
         return out
     }
+    let ix = b.view()
+    let end = std.num.min(to, ix.count)
+    if from >= end { return [] }
+    let out: Vec<ZItem> = Vec.with_capacity(end - from)
     let before: u64 = 0
-    for r in 0..z.big[0].leaves.len() {
+    for r in 0..ix.leaves.len() {
         if before >= end { break }
-        let n = z.big[0].leaves[r].len()
+        let n = ix.leaves[r].len()
         let first = if from > before { from - before } else { 0 }
-        if first < n { push_items(z, z.big[0].leaves[r].view_of()[first..std.num.min(n, end - before)], mut out) }
+        if first < n { push_items(z.data, ix.leaves[r].view_of()[first..std.num.min(n, end - before)], mut out) }
         before += n
     }
     out
 }
 
-priv fn push_items(z: ZSet, leaf: [u32], mut out: Vec<ZItem>) {
-    for off in leaf { out.push(ZItem { score: score_at(z, off.to_u64()), member: member_view(z, off.to_u64()).to_vec() }) }
+priv fn push_items(data: [u8], leaf: [u32], mut out: Vec<ZItem>) {
+    for off in leaf { out.push(z_item(data, off.to_u64())) }
 }
+
+@inline
+priv fn z_item(data: [u8], off: u64) -> ZItem { ZItem { score: score_at(data, off), member: member_view(data, off).to_vec() } }

@@ -15,10 +15,9 @@ priv const CHUNK_ITEMS: u64 = 1024
 pub struct Dict {
     /// `[klen][vlen][key][value]`; a length under 255 is one byte, else 255 and four bytes.
     pub data: Vec<u8>
-    priv count: u64
-    /// None or one. While there is none, `data` holds the records in entry order and nothing else.
-    /// A `Vec` because an `Option` cannot be changed in place.
-    priv big: Vec<DictIndex>
+    /// While there is none, `data` holds the records in entry order and nothing else, so its count is found by
+    /// walking it. Taken out and put back to be changed, because an `Option` cannot be changed in place.
+    priv big: Option<Box<DictIndex>>
 }
 
 priv struct DictIndex {
@@ -39,9 +38,18 @@ priv struct Record {
     end: u64
 }
 
-pub fn Dict.new() -> Dict { Dict { data: [], count: 0, big: [] } }
+pub fn Dict.new() -> Dict { Dict { data: [], big: .None } }
 
-pub fn Dict.len(d: Dict) -> u64 { d.count }
+pub fn Dict.len(d: Dict) -> u64 {
+    if d.big is .Some(b) { return b.view().ents.len() }
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < d.data.len() {
+        at = record_at(d.data, at).end
+        n += 1
+    }
+    n
+}
 
 /// The length at `at` and where it ends.
 priv fn read_len(data: [u8], at: u64) -> (u64, u64) {
@@ -75,9 +83,9 @@ priv fn record_at(data: [u8], at: u64) -> Record {
     Record { key: vlen.1, value, end: value + vlen.0 }
 }
 
-/// Where the record of entry `i` starts; the end of the arena when `i` is the count.
+/// Where the record of entry `i` starts; the end of the arena when `i` is the count of a small one.
 priv fn offset_of(d: Dict, i: u64) -> u64 {
-    if d.big.len() > 0 { return d.big[0].ents[i].to_u64() }
+    if d.big is .Some(b) { return b.view().ents[i].to_u64() }
     let at: u64 = 0
     for _ in 0..i { at = record_at(d.data, at).end }
     at
@@ -104,7 +112,10 @@ pub fn Dict.value_len(d: Dict, i: u64) -> u64 {
     r.end - r.value
 }
 
-priv fn key_is(d: Dict, i: u64, k: [u8]) -> bool { std.bytes.eq(d.key_view(i), k) }
+priv fn key_at(data: [u8], at: u32) -> [u8] {
+    let r = record_at(data, at.to_u64())
+    data[r.key..r.value]
+}
 
 /// Eight bytes at a time; the last word overlaps the one before it.
 @overflow(wrap)
@@ -132,25 +143,33 @@ priv fn dict_hash(k: [u8]) -> u64 {
 /// The part of a slot that comes from the hash.
 priv fn tag(hash: u64, mask: u64) -> u32 { (hash >> 32).to_u32() & ~mask.to_u32() }
 
-pub fn Dict.index_of_opt(d: Dict, k: [u8]) -> Option<u64> {
-    if d.big.len() == 0 {
+pub fn Dict.is_empty(d: Dict) -> bool { d.data.len() == 0 }
+
+pub fn Dict.index_of_opt(d: Dict, k: [u8]) -> Option<u64> { d.find(k, if d.big.is_some() { dict_hash(k) } else { 0 }) }
+
+/// `index_of_opt` for a `k` whose `dict_hash` is known, to look in several maps.
+@inline(always)
+pub fn Dict.find(d: Dict, k: [u8], hash: u64) -> Option<u64> {
+    let .Some(b) = d.big else {
         let at: u64 = 0
-        for i in 0..d.count {
+        let i: u64 = 0
+        while at < d.data.len() {
             let r = record_at(d.data, at)
             if std.bytes.eq(d.data.view_of()[r.key..r.value], k) { return .Some(i) }
             at = r.end
+            i += 1
         }
         return .None
     }
-    let mask = d.big[0].slots.len() - 1
-    let hash = dict_hash(k)
+    let ix = b.view()
+    let mask = ix.slots.len() - 1
     let want = tag(hash, mask)
     let s = hash & mask
     loop {
-        let e = d.big[0].slots[s]
+        let e = ix.slots[s]
         if e == 0 { return .None }
         let i = e.to_u64() & mask
-        if e == (want | i.to_u32()) && key_is(d, i - 1, k) { return .Some(i - 1) }
+        if e == (want | i.to_u32()) && std.bytes.eq(key_at(d.data, ix.ents[i - 1]), k) { return .Some(i - 1) }
         s = (s + 1) & mask
     }
 }
@@ -161,105 +180,109 @@ pub fn Dict.get_cloned(d: Dict, k: [u8]) -> Option<Vec<u8>> {
     if d.index_of_opt(k) is .Some(i) { .Some(d.value(i)) } else { .None }
 }
 
-priv fn link(mut d: Dict, i: u64) {
-    let hash = dict_hash(d.key_view(i))
-    let mask = d.big[0].slots.len() - 1
+priv fn link(data: [u8], mut ix: DictIndex, i: u64) {
+    let hash = dict_hash(key_at(data, ix.ents[i]))
+    let mask = ix.slots.len() - 1
     let s = hash & mask
-    while d.big[0].slots[s] != 0 { s = (s + 1) & mask }
-    d.big[0].slots[s] = tag(hash, mask) | (i + 1).to_u32()
+    while ix.slots[s] != 0 { s = (s + 1) & mask }
+    ix.slots[s] = tag(hash, mask) | (i + 1).to_u32()
 }
 
 /// Rebuilds the hash index for the current number of entries.
-priv fn reindex(mut d: Dict) {
+priv fn reindex(data: [u8], mut ix: DictIndex) {
     let size: u64 = 32
-    while d.count * 5 >= size * 4 { size *= 2 }
+    while ix.ents.len() * 5 >= size * 4 { size *= 2 }
     // Free the old table before the new one is made.
-    d.big[0].slots = []
-    d.big[0].slots = Vec.filled(size, 0)
-    for i in 0..d.count { link(mut d, i) }
+    ix.slots = []
+    ix.slots = Vec.filled(size, 0)
+    for i in 0..ix.ents.len() { link(data, mut ix, i) }
 }
 
 /// Gives a `Dict` that is no longer small its index.
 priv fn outgrow(mut d: Dict) {
-    if d.big.len() > 0 || (d.count <= SMALL && d.data.len() <= SMALL_BYTES) { return }
-    let ents: Vec<u32> = Vec.with_capacity(d.count + 1)
+    if d.big.is_some() { return }
+    let n = d.len()
+    if n <= SMALL && d.data.len() <= SMALL_BYTES { return }
+    let ents: Vec<u32> = Vec.with_capacity(n + 1)
     let at: u64 = 0
-    for _ in 0..d.count {
+    for _ in 0..n {
         ents.push(at.to_u32())
         at = record_at(d.data, at).end
     }
-    d.big = Vec.with_capacity(1)
-    d.big.push(DictIndex { ents, slots: [], dead: 0 })
-    reindex(mut d)
+    let ix = DictIndex { ents, slots: [], dead: 0 }
+    reindex(d.data, mut ix)
+    d.big = .Some(Box.new(move ix))
 }
 
 /// The slot holding entry `i`.
-priv fn slot_of(d: Dict, i: u64) -> u64 {
-    let mask = d.big[0].slots.len() - 1
-    let s = dict_hash(d.key_view(i)) & mask
-    while d.big[0].slots[s].to_u64() & mask != i + 1 { s = (s + 1) & mask }
+priv fn slot_of(data: [u8], ix: DictIndex, i: u64) -> u64 {
+    let mask = ix.slots.len() - 1
+    let s = dict_hash(key_at(data, ix.ents[i])) & mask
+    while ix.slots[s].to_u64() & mask != i + 1 { s = (s + 1) & mask }
     s
 }
 
 /// Empties slot `at`, shifting back the entries probing had pushed past it.
-priv fn unlink(mut d: Dict, at: u64) {
-    let mask = d.big[0].slots.len() - 1
+priv fn unlink(data: [u8], mut ix: DictIndex, at: u64) {
+    let mask = ix.slots.len() - 1
     let hole = at
     let s = (at + 1) & mask
     loop {
-        let e = d.big[0].slots[s]
+        let e = ix.slots[s]
         if e == 0 { break }
-        let want = dict_hash(d.key_view((e.to_u64() & mask) - 1)) & mask
+        let want = dict_hash(key_at(data, ix.ents[(e.to_u64() & mask) - 1])) & mask
         if ((s + mask + 1 - want) & mask) >= ((s + mask + 1 - hole) & mask) {
-            d.big[0].slots[hole] = e
+            ix.slots[hole] = e
             hole = s
         }
         s = (s + 1) & mask
     }
-    d.big[0].slots[hole] = 0
+    ix.slots[hole] = 0
 }
 
-/// Room for one more item, growing in leaps for the reason `make_room` gives.
+/// Room for one more item, growing in leaps for the reason `make_room` gives: 4096, 262,144, then on by 64.
 @inline
 priv fn make_slot<T>(mut v: Vec<T>) {
-    if v.len() == v.cap() && v.len() >= 512 && v.len() < 4_194_304 { v.reserve(v.len() * 7) }
+    if v.len() == v.cap() && v.len() >= 512 && v.len() < 4_194_304 { v.reserve(v.len() * (if v.len() < 4096 { 7 } else { 63 })) }
 }
 
-priv fn write_record(mut d: Dict, k: [u8], v: [u8]) -> u32 {
-    let at = d.data.len().to_u32()
-    make_room(mut d.data, k.len() + v.len() + 10)
-    write_len(mut d.data, k.len())
-    write_len(mut d.data, v.len())
-    d.data.push_bytes(k)
-    d.data.push_bytes(v)
+priv fn write_record(mut data: Vec<u8>, k: [u8], v: [u8]) -> u32 {
+    let at = data.len().to_u32()
+    make_room(mut data, k.len() + v.len() + 10)
+    write_len(mut data, k.len())
+    write_len(mut data, v.len())
+    data.push_bytes(k)
+    data.push_bytes(v)
     at
 }
 
 /// Copies the live records into a fresh arena once over half of it is garbage.
-priv fn compact(mut d: Dict) {
-    if d.big[0].dead < 4096 || d.big[0].dead * 2 < d.data.len() { return }
-    let next: Vec<u8> = Vec.with_capacity(d.data.len() - d.big[0].dead)
-    let ents: Vec<u32> = Vec.with_capacity(d.count)
-    for from in d.big[0].ents {
+priv fn compact(mut data: Vec<u8>, mut ix: DictIndex) {
+    if ix.dead < 4096 || ix.dead * 2 < data.len() { return }
+    let next: Vec<u8> = Vec.with_capacity(data.len() - ix.dead)
+    let ents: Vec<u32> = Vec.with_capacity(ix.ents.len())
+    for from in ix.ents {
         ents.push(next.len().to_u32())
-        next.push_bytes(d.data.view_of()[from.to_u64()..record_at(d.data, from.to_u64()).end])
+        next.push_bytes(data.view_of()[from.to_u64()..record_at(data, from.to_u64()).end])
     }
-    d.data = move next
-    d.big[0].ents = move ents
-    d.big[0].dead = 0
+    data = move next
+    ix.ents = move ents
+    ix.dead = 0
 }
 
 /// Puts a new record for entry `i` in the place of the one at `[from, end)`.
 priv fn replace_record(mut d: Dict, i: u64, from: u64, end: u64, k: [u8], v: [u8]) {
-    if d.big.len() > 0 {
-        d.big[0].dead += end - from
-        d.big[0].ents[i] = write_record(mut d, k, v)
-        compact(mut d)
+    if move d.big.take() is .Some(b) {
+        let ix = b.view_of_mut()
+        ix[0].dead += end - from
+        ix[0].ents[i] = write_record(mut d.data, k, v)
+        compact(mut d.data, mut ix[0])
+        d.big = .Some(move b)
         return
     }
     let tail = d.data.view_of()[end..].to_vec()
     d.data.truncate(from)
-    let _ = write_record(mut d, k, v)
+    let _ = write_record(mut d.data, k, v)
     d.data.push_bytes(tail)
     outgrow(mut d)
 }
@@ -306,80 +329,78 @@ pub fn Dict.grow_value(mut d: Dict, i: u64, len: u64) {
     replace_record(mut d, i, from, r.end, key, v)
 }
 
-/// Appends `k`, which must be absent, and returns its entry.
-priv fn add_entry(mut d: Dict, k: [u8], v: [u8]) -> u64 {
-    let at = write_record(mut d, k, v)
-    let i = d.count
-    d.count += 1
-    if d.big.len() == 0 {
+/// Appends `k`, which must be absent.
+pub fn Dict.append(mut d: Dict, k: [u8], v: [u8]) {
+    let at = write_record(mut d.data, k, v)
+    let .Some(b) = d.big.take() else {
         outgrow(mut d)
-        return i
+        return
     }
-    make_slot(mut d.big[0].ents)
-    d.big[0].ents.push(at)
-    if d.count * 5 >= d.big[0].slots.len() * 4 { reindex(mut d) } else { link(mut d, i) }
-    i
+    let ix = b.view_of_mut()
+    let i = ix[0].ents.len()
+    make_slot(mut ix[0].ents)
+    ix[0].ents.push(at)
+    if (i + 1) * 5 >= ix[0].slots.len() * 4 { reindex(d.data, mut ix[0]) } else { link(d.data, mut ix[0], i) }
+    d.big = .Some(move b)
 }
 
-/// Sets the value at `k`: a new key goes last, an existing one keeps its place. Returns the entry.
-pub fn Dict.put(mut d: Dict, k: [u8], v: [u8]) -> u64 {
+/// Sets the value at `k`: a new key goes last, an existing one keeps its place. True when `k` was new.
+pub fn Dict.put(mut d: Dict, k: [u8], v: [u8]) -> bool {
     if d.index_of_opt(k) is .Some(i) {
         d.set_value(i, v)
-        i
-    } else {
-        add_entry(mut d, k, v)
+        return false
     }
+    d.append(k, v)
+    true
 }
-
-/// `put` for a `k` known to be absent.
-pub fn Dict.append(mut d: Dict, k: [u8], v: [u8]) { let _ = add_entry(mut d, k, v) }
 
 pub fn Dict.insert(mut d: Dict, k: [u8], v: [u8]) { let _ = d.put(k, v) }
 
 /// Set semantics: true when `k` was new.
 pub fn Dict.add(mut d: Dict, k: [u8]) -> bool {
     if d.contains(k) { return false }
-    let _ = add_entry(mut d, k, b"")
+    d.append(k, b"")
     true
 }
 
 /// Gives the memory back once a large `Dict` is mostly empty.
-priv fn shrink(mut d: Dict) {
-    if d.count == 0 {
-        d = Dict.new()
-        return
-    }
-    if d.big[0].slots.len() > 64 && d.count * 8 < d.big[0].slots.len() { reindex(mut d) }
-    compact(mut d)
+priv fn shrink(mut data: Vec<u8>, mut ix: DictIndex) {
+    if ix.slots.len() > 64 && ix.ents.len() * 8 < ix.slots.len() { reindex(data, mut ix) }
+    compact(mut data, mut ix)
 }
 
 /// Like `std.Map.remove`: the last entry moves into the hole.
 pub fn Dict.remove(mut d: Dict, k: [u8]) -> Option<Vec<u8>> {
     let .Some(i) = d.index_of_opt(k) else { return .None }
+    let last = d.len() - 1
     let from = offset_of(d, i)
     let r = record_at(d.data, from)
     let old = d.data.view_of()[r.value..r.end].to_vec()
-    let last = d.count - 1
-    if d.big.len() == 0 {
+    if last == 0 {
+        d = Dict.new()
+        return .Some(old)
+    }
+    let .Some(b) = d.big.take() else {
         let moved = if i == last { d.data.len() } else { offset_of(d, last) }
         let next: Vec<u8> = Vec.with_capacity(d.data.len() - (r.end - from))
         next.push_bytes(d.data.view_of()[..from])
         next.push_bytes(d.data.view_of()[moved..])
         next.push_bytes(d.data.view_of()[r.end..moved])
         d.data = move next
-        d.count = last
         return .Some(old)
     }
-    unlink(mut d, slot_of(d, i))
+    let ix = b.view_of_mut()
+    let at = slot_of(d.data, ix[0], i)
+    unlink(d.data, mut ix[0], at)
     if i != last {
-        let s = slot_of(d, last)
-        d.big[0].slots[s] = (d.big[0].slots[s] & ~(d.big[0].slots.len() - 1).to_u32()) | (i + 1).to_u32()
+        let s = slot_of(d.data, ix[0], last)
+        ix[0].slots[s] = (ix[0].slots[s] & ~(ix[0].slots.len() - 1).to_u32()) | (i + 1).to_u32()
     }
-    d.big[0].dead += r.end - from
-    d.big[0].ents[i] = d.big[0].ents[last]
-    d.big[0].ents.truncate(last)
-    d.count = last
-    shrink(mut d)
+    ix[0].dead += r.end - from
+    ix[0].ents[i] = ix[0].ents[last]
+    ix[0].ents.truncate(last)
+    shrink(mut d.data, mut ix[0])
+    d.big = .Some(move b)
     .Some(old)
 }
 
@@ -389,31 +410,37 @@ pub fn Dict.shift_remove(mut d: Dict, k: [u8]) -> Option<Vec<u8>> {
     let from = offset_of(d, i)
     let r = record_at(d.data, from)
     let old = d.data.view_of()[r.value..r.end].to_vec()
-    d.count -= 1
-    if d.big.len() == 0 {
+    let .Some(b) = d.big.take() else {
         let tail = d.data.view_of()[r.end..].to_vec()
         d.data.truncate(from)
         d.data.push_bytes(tail)
         return .Some(old)
     }
-    d.big[0].dead += r.end - from
-    for n in i..d.count { d.big[0].ents[n] = d.big[0].ents[n + 1] }
-    d.big[0].ents.truncate(d.count)
-    reindex(mut d)
-    shrink(mut d)
+    let ix = b.view_of_mut()
+    let last = ix[0].ents.len() - 1
+    if last == 0 {
+        d.data = []
+        return .Some(old)
+    }
+    ix[0].dead += r.end - from
+    for n in i..last { ix[0].ents[n] = ix[0].ents[n + 1] }
+    ix[0].ents.truncate(last)
+    reindex(d.data, mut ix[0])
+    shrink(mut d.data, mut ix[0])
+    d.big = .Some(move b)
     .Some(old)
 }
 
 /// Every key, copied, in entry order.
 pub fn Dict.keys_view(d: Dict) -> Vec<Vec<u8>> {
-    let out: Vec<Vec<u8>> = Vec.with_capacity(d.count)
-    for i in 0..d.count { out.push(d.key(i)) }
+    let out: Vec<Vec<u8>> = Vec.with_capacity(d.len())
+    for i in 0..d.len() { out.push(d.key(i)) }
     out
 }
 
 pub fn Dict.values_view(d: Dict) -> Vec<Vec<u8>> {
-    let out: Vec<Vec<u8>> = Vec.with_capacity(d.count)
-    for i in 0..d.count { out.push(d.value(i)) }
+    let out: Vec<Vec<u8>> = Vec.with_capacity(d.len())
+    for i in 0..d.len() { out.push(d.value(i)) }
     out
 }
 
@@ -431,35 +458,47 @@ priv struct Chunk {
 priv struct Long {
     /// Boxed, so that a push moves one pointer.
     chunks: std.VecDeque<Box<Chunk>>
+    count: u64
 }
 
 /// A list. Up to `SMALL` items and `SMALL_BYTES` bytes it is only `data`, one `[length][item]` after another.
 pub struct Rope {
     priv data: Vec<u8>
-    priv count: u64
-    /// None or one, as in `Dict`; once there is one, `data` is empty.
-    priv big: Vec<Long>
+    /// Changed as in `Dict`; once there is one, `data` is empty.
+    priv big: Option<Box<Long>>
 }
 
-pub fn Rope.new() -> Rope { Rope { data: [], count: 0, big: [] } }
+pub fn Rope.new() -> Rope { Rope { data: [], big: .None } }
 
-pub fn Rope.len(l: Rope) -> u64 { l.count }
+pub fn Rope.len(l: Rope) -> u64 {
+    if l.big is .Some(b) { return b.view().count }
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < l.data.len() {
+        let x = read_len(l.data, at)
+        at = x.1 + x.0
+        n += 1
+    }
+    n
+}
+
+pub fn Rope.is_empty(l: Rope) -> bool { if l.big is .Some(b) { b.view().count == 0 } else { l.data.len() == 0 } }
 
 /// Makes the list long when one more item of `more` bytes would not leave it small.
 priv fn lengthen(mut l: Rope, more: u64) {
-    if l.big.len() > 0 || (l.count < SMALL && l.data.len() + more <= SMALL_BYTES) { return }
-    let long = Long { chunks: std.VecDeque.new() }
+    if l.big.is_some() || (l.data.len() + more <= SMALL_BYTES && l.len() < SMALL) { return }
+    let long = Long { chunks: std.VecDeque.new(), count: 0 }
     for x in l.all() { long.push_back(x) }
     l.data = []
-    l.big = Vec.with_capacity(1)
-    l.big.push(move long)
+    l.big = .Some(Box.new(move long))
 }
 
 pub fn Rope.push_front(mut l: Rope, x: [u8]) {
     lengthen(mut l, x.len())
-    l.count += 1
-    if l.big.len() > 0 {
-        l.big[0].push_front(x)
+    if move l.big.take() is .Some(b) {
+        let long = b.view_of_mut()
+        long[0].push_front(x)
+        l.big = .Some(move b)
         return
     }
     let next: Vec<u8> = Vec.with_capacity(l.data.len() + x.len() + 2)
@@ -471,9 +510,10 @@ pub fn Rope.push_front(mut l: Rope, x: [u8]) {
 
 pub fn Rope.push_back(mut l: Rope, x: [u8]) {
     lengthen(mut l, x.len())
-    l.count += 1
-    if l.big.len() > 0 {
-        l.big[0].push_back(x)
+    if move l.big.take() is .Some(b) {
+        let long = b.view_of_mut()
+        long[0].push_back(x)
+        l.big = .Some(move b)
         return
     }
     write_len(mut l.data, x.len())
@@ -481,9 +521,13 @@ pub fn Rope.push_back(mut l: Rope, x: [u8]) {
 }
 
 pub fn Rope.pop_front(mut l: Rope) -> Option<Vec<u8>> {
-    if l.count == 0 { return .None }
-    l.count -= 1
-    if l.big.len() > 0 { return l.big[0].pop_front() }
+    if move l.big.take() is .Some(b) {
+        let long = b.view_of_mut()
+        let x = long[0].pop_front()
+        l.big = .Some(move b)
+        return x
+    }
+    if l.data.len() == 0 { return .None }
     let n = read_len(l.data, 0)
     let x = l.data.view_of()[n.1..n.1 + n.0].to_vec()
     l.data = l.data.view_of()[n.1 + n.0..].to_vec()
@@ -491,25 +535,31 @@ pub fn Rope.pop_front(mut l: Rope) -> Option<Vec<u8>> {
 }
 
 pub fn Rope.pop_back(mut l: Rope) -> Option<Vec<u8>> {
-    if l.count == 0 { return .None }
-    l.count -= 1
-    if l.big.len() > 0 { return l.big[0].pop_back() }
-    let at: u64 = 0
-    for _ in 0..l.count {
-        let n = read_len(l.data, at)
-        at = n.1 + n.0
+    if move l.big.take() is .Some(b) {
+        let long = b.view_of_mut()
+        let x = long[0].pop_back()
+        l.big = .Some(move b)
+        return x
     }
-    let x = l.data.view_of()[read_len(l.data, at).1..].to_vec()
+    if l.data.len() == 0 { return .None }
+    let at: u64 = 0
+    let n = read_len(l.data, 0)
+    while n.1 + n.0 < l.data.len() {
+        at = n.1 + n.0
+        n = read_len(l.data, at)
+    }
+    let x = l.data.view_of()[n.1..].to_vec()
     l.data.truncate(at)
     .Some(move x)
 }
 
 /// The items at `[from, to)`, head first.
 pub fn Rope.range(l: Rope, from: u64, to: u64) -> Vec<Vec<u8>> {
-    if l.big.len() > 0 { return l.big[0].range(from, to) }
+    if l.big is .Some(b) { return b.view().range(from, to) }
     let out: Vec<Vec<u8>> = Vec.with_capacity(if to > from { to - from } else { 0 })
     let at: u64 = 0
-    for i in 0..std.num.min(to, l.count) {
+    for i in 0..to {
+        if at >= l.data.len() { break }
         let n = read_len(l.data, at)
         at = n.1 + n.0
         if i >= from { out.push(l.data.view_of()[n.1..at].to_vec()) }
@@ -517,7 +567,7 @@ pub fn Rope.range(l: Rope, from: u64, to: u64) -> Vec<Vec<u8>> {
     out
 }
 
-pub fn Rope.all(l: Rope) -> Vec<Vec<u8>> { l.range(0, l.count) }
+pub fn Rope.all(l: Rope) -> Vec<Vec<u8>> { l.range(0, l.len()) }
 
 priv fn live(c: Chunk) -> u64 { c.ends.len() - c.lo }
 
@@ -548,6 +598,7 @@ priv fn chunk_append(mut c: Chunk, x: [u8]) {
 priv fn fits(c: Chunk, x: [u8]) -> bool { c.ends.len() < CHUNK_ITEMS && c.data.len() + x.len() <= CHUNK_BYTES }
 
 priv fn Long.push_front(mut l: Long, x: [u8]) {
+    l.count += 1
     if move l.chunks.pop_front() is .Some(head) {
         let c = head.view_of_mut()
         if c[0].rev && fits(c[0], x) {
@@ -562,6 +613,7 @@ priv fn Long.push_front(mut l: Long, x: [u8]) {
 }
 
 priv fn Long.push_back(mut l: Long, x: [u8]) {
+    l.count += 1
     if move l.chunks.pop_back() is .Some(tail) {
         let c = tail.view_of_mut()
         if !c[0].rev && fits(c[0], x) {
@@ -593,6 +645,7 @@ priv fn take(mut c: Chunk, top: bool) -> Vec<u8> {
 
 priv fn Long.pop_front(mut l: Long) -> Option<Vec<u8>> {
     let .Some(head) = l.chunks.pop_front() else { return .None }
+    l.count -= 1
     let c = head.view_of_mut()
     let x = take(mut c[0], c[0].rev)
     if live(c[0]) > 0 { l.chunks.push_front(move head) }
@@ -601,6 +654,7 @@ priv fn Long.pop_front(mut l: Long) -> Option<Vec<u8>> {
 
 priv fn Long.pop_back(mut l: Long) -> Option<Vec<u8>> {
     let .Some(tail) = l.chunks.pop_back() else { return .None }
+    l.count -= 1
     let c = tail.view_of_mut()
     let x = take(mut c[0], !c[0].rev)
     if live(c[0]) > 0 { l.chunks.push_back(move tail) }
