@@ -80,8 +80,7 @@ pub fn set_extra_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails 
             let from = members(mut db, a[1])?
             if !from.contains(a[3]) { return .Int(0) }
             if a[1] == a[2] { return .Int(1) }
-            let drop: Vec<Vec<u8>> = []
-            drop.push(a[3].clone())
+            let drop: Vec<Vec<u8>> = [a[3].clone()]
             let _ = set_drop(mut db, a[1], drop)?
             let i = db.open(a[2], T_SET)?
             let all = db.sets.values_view_mut()

@@ -42,8 +42,7 @@ fn z_delete(mut db: Db, key: Vec<u8>, members: Vec<Vec<u8>>) -> i64 fails { CmdE
 struct Bound { value: f64, open: bool }
 
 fn bound(b: [u8]) -> Bound fails { CmdError } {
-    let paren: u8 = '('
-    let open = b.len() > 0 && b[0] == paren
+    let open = b.len() > 0 && b[0] == '('
     let rest = if open { b[1..] } else { b }
     let bad = CmdError { msg: "ERR min or max is not a float" }
     let value = try { std.num.parse_f64_bytes(rest)? } catch { std.Malformed { .. } => fail bad }
@@ -260,10 +259,7 @@ pub fn zset_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
                 if db.zsets.get_view(key) is .Some(z) { at = z.rank(score, a[2]) }
                 if name == "ZREVRANK" { at = z_len(mut db, key)? - 1 - at }
                 if a.len() < 4 { return .Int(at.to_i64()) }
-                let out: Vec<Reply> = []
-                out.push(.Int(at.to_i64()))
-                out.push(.Double(score))
-                return .Array(out)
+                return .Array([.Int(at.to_i64()), .Double(score)])
             }
             if a.len() < 4 { .Nil } else { .NilArray }
         }
@@ -301,11 +297,7 @@ pub fn zset_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             for i in 1..a.len() - 1 {
                 let got = z_pop(mut db, a[i], name == "BZPOPMAX", 1)?
                 if got.len() == 1 {
-                    let out: Vec<Reply> = []
-                    out.push(.Bulk(a[i].clone()))
-                    out.push(.Bulk(got[0].member.clone()))
-                    out.push(.Double(got[0].score))
-                    return .Array(out)
+                    return .Array([.Bulk(a[i].clone()), .Bulk(got[0].member.clone()), .Double(got[0].score)])
                 }
             }
             .Block(wait)
@@ -347,15 +339,9 @@ pub fn zset_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
                 if z_len(mut db, a[k])? == 0 { continue }
                 let taken: Vec<Reply> = []
                 for it in z_pop(mut db, a[k], m.end == "MAX", m.count)? {
-                    let pair: Vec<Reply> = []
-                    pair.push(.Bulk(it.member.clone()))
-                    pair.push(.Double(it.score))
-                    taken.push(.Array(pair))
+                    taken.push(.Array([.Bulk(it.member.clone()), .Double(it.score)]))
                 }
-                let out: Vec<Reply> = []
-                out.push(.Bulk(a[k].clone()))
-                out.push(.Array(taken))
-                return .Array(out)
+                return .Array([.Bulk(a[k].clone()), .Array(taken)])
             }
             if blocking { .Block(wait) } else { .NilArray }
         }

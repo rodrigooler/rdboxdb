@@ -8,9 +8,8 @@ pub struct Protocol { msg: str }
 
 /// The end of the line starting at `at` (the index of `\r`), or `None` while incomplete.
 fn line_end(b: [u8], at: u64) -> Option<u64> {
-    let cr: u8 = '\r'
     for i in at..b.len() {
-        if b[i] == cr && i + 1 < b.len() { return .Some(i) }
+        if b[i] == '\r' && i + 1 < b.len() { return .Some(i) }
     }
     .None
 }
@@ -60,10 +59,9 @@ pub fn parse_request(b: [u8], from: u64, mut args: Vec<Vec<u8>>, mut spare: Vec<
     if from >= b.len() { return .None }
     let used: u64 = 0
     let next = if b[from] != '*' {
-        let nl: u8 = '\n'
         let end = loop (i: u64 = from) {
             if i >= b.len() { return .None }
-            if b[i] == nl { break i }
+            if b[i] == '\n' { break i }
             continue(i + 1)
         }
         let line = text(b[from..end])

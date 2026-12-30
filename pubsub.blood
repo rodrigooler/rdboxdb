@@ -46,8 +46,7 @@ pub fn PubSub.leave(mut p: PubSub, name: Vec<u8>, fd: i32, kind: u8) {
 }
 
 fn message(kind: str, pattern: Option<Vec<u8>>, channel: Vec<u8>, body: Vec<u8>) -> Reply {
-    let out: Vec<Reply> = []
-    out.push(.Bulk(bytes(kind)))
+    let out: Vec<Reply> = [.Bulk(bytes(kind))]
     if pattern is .Some(p) { out.push(.Bulk(p.clone())) }
     out.push(.Bulk(channel.clone()))
     out.push(.Bulk(body.clone()))

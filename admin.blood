@@ -67,10 +67,7 @@ pub fn server_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { C
         "TIME" => {
             let secs = db.now_ms / 1000
             let micros = (db.now_ms % 1000) * 1000
-            let out: Vec<Vec<u8>> = []
-            out.push(bytes("$secs"))
-            out.push(bytes("$micros"))
-            bulks(move out)
+            bulks([bytes("$secs"), bytes("$micros")])
         }
         "CONFIG" => config(mut db, a)?,
         "COMMAND" => {
@@ -95,11 +92,7 @@ pub fn server_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { C
             .Int(0)
         }
         "ROLE" => {
-            let out: Vec<Reply> = []
-            out.push(bulk(bytes("master")))
-            out.push(.Int(0))
-            out.push(.Array([]))
-            .Array(out)
+            .Array([bulk(bytes("master")), .Int(0), .Array([])])
         }
         "REPLICAOF" | "SLAVEOF" => {
             if upper(a[1]) != "NO" || upper(a[2]) != "ONE" { fail unsupported("replication") }
@@ -118,9 +111,7 @@ pub fn server_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { C
             if sub == "WHOAMI" && a.len() == 2 {
                 bulk(bytes("default"))
             } else if sub == "USERS" && a.len() == 2 {
-                let out: Vec<Vec<u8>> = []
-                out.push(bytes("default"))
-                bulks(move out)
+                bulks([bytes("default")])
             } else {
                 fail unsupported("ACL users and rules (only the default user exists)")
             }

@@ -319,10 +319,7 @@ pub fn list_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             let wait = timeout_ms(a[a.len() - 1])?
             for i in 1..a.len() - 1 {
                 if list_pop(mut db, a[i], name == "BLPOP")? is .Some(v) {
-                    let out: Vec<Reply> = []
-                    out.push(.Bulk(a[i].clone()))
-                    out.push(.Bulk(v.clone()))
-                    return .Array(out)
+                    return .Array([.Bulk(a[i].clone()), .Bulk(v.clone())])
                 }
             }
             .Block(wait)
@@ -444,8 +441,5 @@ pub fn scan_options(a: Vec<Vec<u8>>, at: u64) -> ScanOptions fails { CmdError } 
 }
 
 pub fn scan_page(move items: Vec<Reply>) -> Reply {
-    let page: Vec<Reply> = []
-    page.push(.Bulk(bytes("0")))
-    page.push(.Array(move items))
-    .Array(page)
+    .Array([.Bulk(bytes("0")), .Array(move items)])
 }

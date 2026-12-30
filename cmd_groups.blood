@@ -212,10 +212,7 @@ fn group_command(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
 }
 
 fn missing_entry(id: Id) -> Reply {
-    let out: Vec<Reply> = []
-    out.push(.Bulk(id_text(id.ms, id.seq)))
-    out.push(.NilArray)
-    .Array(out)
+    .Array([.Bulk(id_text(id.ms, id.seq)), .NilArray])
 }
 
 /// New entries for `consumer`, or its own pending ones after `since`.
@@ -335,8 +332,7 @@ fn ack(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
 fn pending(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let g = group_of(mut db, a[1], a[2])?
     if a.len() == 3 {
-        let out: Vec<Reply> = []
-        out.push(.Int(g.pel.len().to_i64()))
+        let out: Vec<Reply> = [.Int(g.pel.len().to_i64())]
         if g.pel.len() == 0 {
             out.push(.Nil)
             out.push(.Nil)
@@ -350,10 +346,7 @@ fn pending(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         for c in sorted_names(g.consumers.keys_view()) {
             let n = pending_of(g, c)
             if n == 0 { continue }
-            let pair: Vec<Reply> = []
-            pair.push(.Bulk(c.clone()))
-            pair.push(bulk(bytes("$n")))
-            consumers.push(.Array(pair))
+            consumers.push(.Array([.Bulk(c.clone()), bulk(bytes("$n"))]))
         }
         out.push(.Array(consumers))
         return .Array(out)
@@ -375,12 +368,7 @@ fn pending(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         if a.len() == at + 4 && p.consumer != a[at + 3] { continue }
         let quiet = db.now_ms.saturating_sub(p.at)
         if quiet < idle { continue }
-        let row: Vec<Reply> = []
-        row.push(.Bulk(id_text(p.ms, p.seq)))
-        row.push(.Bulk(p.consumer.clone()))
-        row.push(.Int(quiet.to_i64()))
-        row.push(.Int(p.count.to_i64()))
-        out.push(.Array(row))
+        out.push(.Array([.Bulk(id_text(p.ms, p.seq)), .Bulk(p.consumer.clone()), .Int(quiet.to_i64()), .Int(p.count.to_i64())]))
     }
     .Array(out)
 }
@@ -506,11 +494,7 @@ fn auto_claim(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     }
     saw(mut g, consumer, db.now_ms, out.len() > 0)
     put_group(mut db, a[1], a[2], move g)
-    let reply: Vec<Reply> = []
-    reply.push(.Bulk(id_text(next.ms, next.seq)))
-    reply.push(.Array(out))
-    reply.push(.Array(deleted))
-    .Array(reply)
+    .Array([.Bulk(id_text(next.ms, next.seq)), .Array(out), .Array(deleted)])
 }
 
 fn named(mut out: Vec<Reply>, name: str, move value: Reply) {
@@ -577,12 +561,7 @@ fn full_groups(mut db: Db, key: Vec<u8>, s: Stream, count: u64) -> Reply fails {
         let pel: Vec<Reply> = []
         for p in g.pel {
             if pel.len() >= count { break }
-            let item: Vec<Reply> = []
-            item.push(id_reply(p.ms, p.seq))
-            item.push(.Bulk(p.consumer.clone()))
-            item.push(.Int(p.at.to_i64()))
-            item.push(.Int(p.count.to_i64()))
-            pel.push(.Array(item))
+            pel.push(.Array([id_reply(p.ms, p.seq), .Bulk(p.consumer.clone()), .Int(p.at.to_i64()), .Int(p.count.to_i64())]))
         }
         named(mut row, "pending", .Array(pel))
         let consumers: Vec<Reply> = []
@@ -597,11 +576,7 @@ fn full_groups(mut db: Db, key: Vec<u8>, s: Stream, count: u64) -> Reply fails {
                 for p in g.pel {
                     if mine.len() >= count { break }
                     if p.consumer != c { continue }
-                    let item: Vec<Reply> = []
-                    item.push(id_reply(p.ms, p.seq))
-                    item.push(.Int(p.at.to_i64()))
-                    item.push(.Int(p.count.to_i64()))
-                    mine.push(.Array(item))
+                    mine.push(.Array([id_reply(p.ms, p.seq), .Int(p.at.to_i64()), .Int(p.count.to_i64())]))
                 }
                 named(mut who, "pending", .Array(mine))
                 consumers.push(.Map(who))
@@ -766,8 +741,7 @@ fn delete_refs(mut db: Db, a: Vec<Vec<u8>>, acking: bool) -> Reply fails { CmdEr
         }
         let slot = db.open(a[1], T_STREAM)?
         let all = db.streams.values_view_mut()
-        let one: Vec<Id> = []
-        one.push(id.clone())
+        let one: Vec<Id> = [id.clone()]
         let _ = remove_ids(mut all[slot], one)
         out.push(.Int(1))
     }

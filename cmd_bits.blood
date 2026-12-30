@@ -269,27 +269,16 @@ fn lcs(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         if r.len.to_i64() < min { continue }
         let one: Vec<Reply> = []
         for from in pair_of(r.a, r.b) {
-            let range: Vec<Reply> = []
-            range.push(.Int(from.to_i64()))
-            range.push(.Int((from + r.len - 1).to_i64()))
-            one.push(.Array(range))
+            one.push(.Array([.Int(from.to_i64()), .Int((from + r.len - 1).to_i64())]))
         }
         if with_len { one.push(.Int(r.len.to_i64())) }
         matches.push(.Array(one))
     }
-    let out: Vec<Reply> = []
-    out.push(bulk(bytes("matches")))
-    out.push(.Array(matches))
-    out.push(bulk(bytes("len")))
-    out.push(.Int(total.to_i64()))
-    .Map(out)
+    .Map([bulk(bytes("matches")), .Array(matches), bulk(bytes("len")), .Int(total.to_i64())])
 }
 
 fn pair_of(a: u64, b: u64) -> Vec<u64> {
-    let out: Vec<u64> = []
-    out.push(a)
-    out.push(b)
-    out
+    [a, b]
 }
 
 /// Bitmaps and the string commands that work on byte ranges.

@@ -64,8 +64,7 @@ fn wall_ms() -> u64 needs { std.sys.Clock } {
 fn Conn.subscribed(c: Conn) -> u64 { c.channels.len() + c.patterns.len() + c.shards.len() }
 
 fn subscription(kind: str, name: Option<Vec<u8>>, count: u64) -> Reply {
-    let out: Vec<Reply> = []
-    out.push(.Bulk(bytes(kind)))
+    let out: Vec<Reply> = [.Bulk(bytes(kind))]
     if name is .Some(n) { out.push(.Bulk(n.clone())) } else { out.push(.Nil) }
     out.push(.Int(count.to_i64()))
     .Push(out)
@@ -215,21 +214,7 @@ fn hello(mut c: Conn, db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     if db.password.len() > 0 && !authed { fail CmdError { msg: "NOAUTH HELLO must be called with the client already authenticated, otherwise the HELLO <proto> AUTH <user> <pass> option can be used to authenticate the client and select the RESP protocol version at the same time" } }
     c.authed = authed
     c.proto = proto
-    let out: Vec<Reply> = []
-    out.push(bulk(bytes("server")))
-    out.push(bulk(bytes("redis")))
-    out.push(bulk(bytes("version")))
-    out.push(bulk(bytes("7.4.0")))
-    out.push(bulk(bytes("proto")))
-    out.push(.Int(proto.to_i64()))
-    out.push(bulk(bytes("id")))
-    out.push(.Int(c.id.to_i64()))
-    out.push(bulk(bytes("mode")))
-    out.push(bulk(bytes("standalone")))
-    out.push(bulk(bytes("role")))
-    out.push(bulk(bytes("master")))
-    out.push(bulk(bytes("modules")))
-    out.push(.Array([]))
+    let out: Vec<Reply> = [bulk(bytes("server")), bulk(bytes("redis")), bulk(bytes("version")), bulk(bytes("7.4.0")), bulk(bytes("proto")), .Int(proto.to_i64()), bulk(bytes("id")), .Int(c.id.to_i64()), bulk(bytes("mode")), bulk(bytes("standalone")), bulk(bytes("role")), bulk(bytes("master")), bulk(bytes("modules")), .Array([])]
     .Map(out)
 }
 
@@ -295,10 +280,7 @@ fn request(mut c: Conn, mut db: Db, mut scripts: Map<str, Vec<u8>>, mut args: Ve
         let low = std.text.lower(text(args[0]))
         .Error("ERR Can't execute '$low': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context")
     } else if listening && name == "PING" {
-        let out: Vec<Vec<u8>> = []
-        out.push(bytes("pong"))
-        out.push(if args.len() > 1 { args[1].clone() } else { [] })
-        bulks(move out)
+        bulks([bytes("pong"), if args.len() > 1 { args[1].clone() } else { [] }])
     } else if name == "QUIT" {
         c.closing = true
         ok()

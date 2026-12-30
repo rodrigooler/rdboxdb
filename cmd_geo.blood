@@ -116,16 +116,11 @@ fn member_point(mut db: Db, key: Vec<u8>, member: Vec<u8>) -> Option<Point> fail
 }
 
 fn coords(p: Point) -> Reply {
-    let out: Vec<Reply> = []
-    out.push(.Double(p.lon))
-    out.push(.Double(p.lat))
-    .Array(out)
+    .Array([.Double(p.lon), .Double(p.lat)])
 }
 
 fn geo_add(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
-    let zadd: Vec<Vec<u8>> = []
-    zadd.push(bytes("ZADD"))
-    zadd.push(a[1].clone())
+    let zadd: Vec<Vec<u8>> = [bytes("ZADD"), a[1].clone()]
     let first = loop (i: u64 = 2) {
         if i >= a.len() { break i }
         let opt = upper(a[i])
@@ -266,8 +261,7 @@ fn answer(mut db: Db, key: Vec<u8>, s: Search, dest: Option<Vec<u8>>) -> Reply f
             out.push(.Bulk(h.member.clone()))
             continue
         }
-        let row: Vec<Reply> = []
-        row.push(.Bulk(h.member.clone()))
+        let row: Vec<Reply> = [.Bulk(h.member.clone())]
         if s.dist { row.push(four(h.dist / s.unit)) }
         if s.hash { row.push(.Int(std.f64.floor(h.score).to_i64())) }
         if s.coord { row.push(coords(h.at)) }

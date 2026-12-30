@@ -32,10 +32,7 @@ fn pop_first(mut db: Db, a: Vec<Vec<u8>>, m: MPop) -> Option<Reply> fails { CmdE
             if list_pop(mut db, a[k], m.end == "LEFT")? is .Some(v) { out.push(.Bulk(v.clone())) } else { break }
             continue(n + 1)
         }
-        let pair: Vec<Reply> = []
-        pair.push(.Bulk(a[k].clone()))
-        pair.push(.Array(out))
-        return Option<Reply>.Some(.Array(pair))
+        return Option<Reply>.Some(.Array([.Bulk(a[k].clone()), .Array(out)]))
     }
     .None
 }

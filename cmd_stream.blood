@@ -8,9 +8,8 @@ fn bad_id() -> CmdError { CmdError { msg: "ERR Invalid stream ID specified as st
 
 /// `ms`, `ms-seq`; `seq` fills a missing sequence.
 fn parse_id(b: [u8], seq: u64) -> Id fails { CmdError } {
-    let dash: u8 = '-'
     let at = loop (i: u64 = 0) {
-        if i >= b.len() || b[i] == dash { break i }
+        if i >= b.len() || b[i] == '-' { break i }
         continue(i + 1)
     }
     let ms = try { std.num.parse_u64(text(b[0..at]))? } catch { _ => fail bad_id() }
@@ -20,10 +19,7 @@ fn parse_id(b: [u8], seq: u64) -> Id fails { CmdError } {
 }
 
 fn entry_reply(e: StreamEntry) -> Reply {
-    let out: Vec<Reply> = []
-    out.push(.Bulk(id_text(e.ms, e.seq)))
-    out.push(bulks(e.fields.clone()))
-    .Array(out)
+    .Array([.Bulk(id_text(e.ms, e.seq)), bulks(e.fields.clone())])
 }
 
 fn stream_len(mut db: Db, key: Vec<u8>) -> u64 fails { CmdError } {
@@ -91,16 +87,15 @@ fn remove_ids(mut s: Stream, ids: Vec<Id>) -> u64 {
 }
 
 fn next_id(last: Id, spec: [u8], now: u64) -> Id fails { CmdError } {
-    let star: u8 = '*'
     let full = CmdError { msg: "ERR The stream has exhausted the last possible ID, unable to add more items" }
     let small = CmdError { msg: "ERR The ID specified in XADD is equal or smaller than the target stream top item" }
-    if spec.len() == 1 && spec[0] == star {
+    if spec.len() == 1 && spec[0] == '*' {
         if now > last.ms { return Id { ms: now, seq: 0 } }
         if last.seq < std.u64.MAX { return Id { ms: last.ms, seq: last.seq + 1 } }
         if last.ms == std.u64.MAX { fail full }
         return Id { ms: last.ms + 1, seq: 0 }
     }
-    if spec.len() > 2 && spec[spec.len() - 1] == star {
+    if spec.len() > 2 && spec[spec.len() - 1] == '*' {
         let head = parse_id(spec[0..spec.len() - 2], 0)?
         if last.ms == std.u64.MAX && last.seq == std.u64.MAX { fail full }
         if head.ms < last.ms || (head.ms == last.ms && last.seq == std.u64.MAX) { fail small }
@@ -114,10 +109,8 @@ fn next_id(last: Id, spec: [u8], now: u64) -> Id fails { CmdError } {
 
 /// Reads `MAXLEN [~|=] n [LIMIT c]` at `at`; returns the length and the next argument.
 fn max_len(a: Vec<Vec<u8>>, at: u64) -> (u64, u64) fails { CmdError } {
-    let tilde: u8 = '~'
-    let equals: u8 = '='
     let i = at + 1
-    if i < a.len() && a[i].len() == 1 && (a[i][0] == tilde || a[i][0] == equals) { i += 1 }
+    if i < a.len() && a[i].len() == 1 && (a[i][0] == '~' || a[i][0] == '=') { i += 1 }
     if i >= a.len() { fail syntax() }
     let n = int(a[i])?
     if n < 0 { fail syntax() }
@@ -243,9 +236,8 @@ fn x_read(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     for k in 0..half {
         let key = a[first + k].clone()
         let spec = a[first + half + k].clone()
-        let dollar: u8 = '$'
         let _ = db.expect(key, T_STREAM)?
-        if spec.len() == 1 && spec[0] == dollar { continue }
+        if spec.len() == 1 && spec[0] == '$' { continue }
         let since = parse_id(spec, 0)?
         let found: Vec<Reply> = []
         if db.streams.get_view(key) is .Some(s) {
@@ -266,13 +258,12 @@ fn x_read(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
 /// A parked `XREAD ... $` must remember the stream's end at the moment it blocked.
 pub fn pin_stream_ids(mut db: Db, mut a: Vec<Vec<u8>>) {
     if upper(a[0]) != "XREAD" { return }
-    let dollar: u8 = '$'
     for i in 1..a.len() {
         if upper(a[i]) == "STREAMS" {
             let half = (a.len() - i - 1) / 2
             for k in 0..half {
                 let at = i + 1 + half + k
-                if a[at].len() == 1 && a[at][0] == dollar {
+                if a[at].len() == 1 && a[at][0] == '$' {
                     let last = try { stream_last(mut db, a[i + 1 + k])? } catch { CmdError { .. } => Id { ms: 0, seq: 0 } }
                     a[at] = id_text(last.ms, last.seq)
                 }
