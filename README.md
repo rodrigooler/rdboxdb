@@ -29,7 +29,7 @@ Strings, hashes, sets and sorted-set members are packed into one byte arena each
 
 ## Known limits
 
-- Built for small memory: with 100k items, memory is close to Redis's except sorted sets (about 2.5 times more). On macOS the process does not shrink after `FLUSHALL`; the freed memory is reused.
+- Built for small memory: with 100k items, memory is close to Redis's except sorted sets (about 2.5 times more). On macOS `serve` restarts itself once with `MallocSpaceEfficient=1`, about 1.4 ms, so that freed memory goes back to the system; set that variable yourself, to any value, to skip the restart. Activity Monitor's memory column shows the drop, `ps` RSS only part of it.
 - One collection, and the string keys of one database, hold at most 4 GB.
 - No persistence, replication, cluster or ACL users; no modules, vector sets or Redis 8 arrays.
 - `DUMP` uses its own format: payloads move between rdboxdb instances, not to or from Redis.

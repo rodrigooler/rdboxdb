@@ -1,5 +1,7 @@
 Package {
     name: "rdbx"
     entry: "rdbx.main"
+    // For `std.os.self_path`; there is no foreign code here.
+    ffi: Ffi {}
     toolchain: "0.0.26"
 }
