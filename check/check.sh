@@ -94,7 +94,7 @@ redis-cli -p $ours command list | sort >"$tmp/served"
 diff "$tmp/listed" "$tmp/served" || { echo "FAIL: COMMANDS.md and COMMAND LIST differ" >&2; exit 1; }
 echo "OK: COMMANDS.md lists the $(wc -l <"$tmp/served" | tr -d ' ') commands served"
 total=$(grep -c '^echo ' "$tmp/in")
-if ! diff "$tmp/out.$real" "$tmp/out.$ours" >"$tmp/diff"; then
+if ! diff -a "$tmp/out.$real" "$tmp/out.$ours" >"$tmp/diff"; then
     cp "$tmp/in" /tmp/rdboxdb-check.in
     cp "$tmp/out.$real" /tmp/rdboxdb-check.redis
     cp "$tmp/out.$ours" /tmp/rdboxdb-check.rdboxdb
