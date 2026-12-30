@@ -1,29 +1,27 @@
 namespace rdbx
 
-struct Id { ms: u64, seq: u64 }
+fn id_text(id: Id) -> Vec<u8> { bytes("${id.ms}-${id.seq}") }
 
-fn id_text(ms: u64, seq: u64) -> Vec<u8> { bytes("$ms-$seq") }
+const FIRST_ID: Id = Id { ms: 0, seq: 0 }
+const LAST_ID: Id = Id { ms: std.u64.MAX, seq: std.u64.MAX }
 
 fn bad_id() -> CmdError { CmdError { msg: "ERR Invalid stream ID specified as stream command argument" } }
 
 /// `ms`, `ms-seq`; `seq` fills a missing sequence.
 fn parse_id(b: [u8], seq: u64) -> Id fails { CmdError } {
-    let at = loop (i: u64 = 0) {
-        if i >= b.len() || b[i] == '-' { break i }
-        continue(i + 1)
-    }
-    let ms = try { std.num.parse_u64(text(b[0..at]))? } catch { _ => fail bad_id() }
-    if at == b.len() { return Id { ms, seq } }
-    let s = try { std.num.parse_u64(text(b[at + 1..]))? } catch { _ => fail bad_id() }
-    Id { ms, seq: s }
+    let at = std.bytes.find_byte_opt(b, '-') ?? b.len()
+    try {
+        let ms = std.num.parse_u64(text(b[0..at]))?
+        Id { ms, seq: if at == b.len() { seq } else { std.num.parse_u64(text(b[at + 1..]))? } }
+    } catch { std.Malformed { .. } | std.Overflow { .. } => fail bad_id() }
 }
 
 fn entry_reply(e: StreamEntry) -> Reply {
-    .Array([.Bulk(id_text(e.ms, e.seq)), bulks(e.fields.clone())])
+    .Array([.Bulk(id_text(e.id)), bulks(e.fields.clone())])
 }
 
 fn stream_len(mut db: Db, key: Vec<u8>) -> u64 fails { CmdError } {
-    if db.expect(key, T_STREAM)? && db.streams.get_view(key) is .Some(s) { s.entries.len() } else { 0 }
+    if db.expect(key, .Stream)? && db.streams.get_view(key) is .Some(s) { s.entries.len() } else { 0 }
 }
 
 /// How many entries come before `id` (or up to and including it when `through`).
@@ -31,21 +29,17 @@ fn before(s: Stream, id: Id, through: bool) -> u64 {
     loop (lo: u64 = 0, hi: u64 = s.entries.len()) {
         if lo >= hi { break lo }
         let mid = (lo + hi) / 2
-        let under = if s.entries.get(mid) is .Some(e) {
-            e.ms < id.ms || (e.ms == id.ms && (e.seq < id.seq || (through && e.seq == id.seq)))
-        } else {
-            false
-        }
+        let under = s.entries.get(mid) is .Some(e) && (e.id < id || (through && e.id == id))
         if under { continue(mid + 1, hi) }
         continue(lo, mid)
     }
 }
 
 fn stream_last(mut db: Db, key: Vec<u8>) -> Id fails { CmdError } {
-    if db.expect(key, T_STREAM)? && db.streams.get_view(key) is .Some(s) {
-        Id { ms: s.last_ms, seq: s.last_seq }
+    if db.expect(key, .Stream)? && db.streams.get_view(key) is .Some(s) {
+        s.last
     } else {
-        Id { ms: 0, seq: 0 }
+        FIRST_ID
     }
 }
 
@@ -58,32 +52,29 @@ fn trim_to(mut s: Stream, max: u64) -> u64 {
 }
 
 fn append(mut s: Stream, id: Id, move fields: Vec<Vec<u8>>) {
-    s.entries.push_back(StreamEntry { ms: id.ms, seq: id.seq, fields: move fields })
-    s.last_ms = id.ms
-    s.last_seq = id.seq
+    s.entries.push_back(StreamEntry { id, fields: move fields })
+    s.last = id
     s.added += 1
 }
 
-fn remove_ids(mut s: Stream, ids: Vec<Id>) -> u64 {
-    let kept: std.VecDeque<StreamEntry> = std.VecDeque.new()
-    let removed: u64 = 0
-    for k in 0..s.entries.len() {
-        if s.entries.get(k) is .Some(e) {
-            let hit = false
-            for id in ids { if e.ms == id.ms && e.seq == id.seq { hit = true } }
-            if hit {
-                removed += 1
-                if e.ms > s.deleted_ms || (e.ms == s.deleted_ms && e.seq > s.deleted_seq) {
-                    s.deleted_ms = e.ms
-                    s.deleted_seq = e.seq
-                }
-            } else {
-                kept.push_back(e.to_owned())
-            }
-        }
-    }
-    s.entries = move kept
-    removed
+/// Takes the entry `id` out of the stream; false when there is none.
+fn remove_id(mut s: Stream, id: Id) -> bool {
+    let at = before(s, id, false)
+    let found = s.entries.get(at) is .Some(e) && e.id == id
+    if !found { return false }
+    let held: Vec<StreamEntry> = []
+    for _ in 0..at { if move s.entries.pop_front() is .Some(e) { held.push(move e) } }
+    let _ = s.entries.pop_front()
+    held.reverse()
+    for e in move held { s.entries.push_front(move e) }
+    s.deleted = std.num.max(s.deleted, id)
+    true
+}
+
+/// The smallest ID above `id`.
+fn next_after(id: Id) -> Option<Id> {
+    if id.seq < std.u64.MAX { return .Some(Id { ms: id.ms, seq: id.seq + 1 }) }
+    if id.ms < std.u64.MAX { .Some(Id { ms: id.ms + 1, seq: 0 }) } else { .None }
 }
 
 fn next_id(last: Id, spec: [u8], now: u64) -> Id fails { CmdError } {
@@ -91,19 +82,17 @@ fn next_id(last: Id, spec: [u8], now: u64) -> Id fails { CmdError } {
     let small = CmdError { msg: "ERR The ID specified in XADD is equal or smaller than the target stream top item" }
     if spec.len() == 1 && spec[0] == '*' {
         if now > last.ms { return Id { ms: now, seq: 0 } }
-        if last.seq < std.u64.MAX { return Id { ms: last.ms, seq: last.seq + 1 } }
-        if last.ms == std.u64.MAX { fail full }
-        return Id { ms: last.ms + 1, seq: 0 }
+        return next_after(last) ?? fail full
     }
     if spec.len() > 2 && spec[spec.len() - 1] == '*' {
         let head = parse_id(spec[0..spec.len() - 2], 0)?
-        if last.ms == std.u64.MAX && last.seq == std.u64.MAX { fail full }
+        if last == LAST_ID { fail full }
         if head.ms < last.ms || (head.ms == last.ms && last.seq == std.u64.MAX) { fail small }
         return Id { ms: head.ms, seq: if head.ms == last.ms { last.seq + 1 } else { 0 } }
     }
     let id = parse_id(spec, 0)?
-    if id.ms == 0 && id.seq == 0 { fail CmdError { msg: "ERR The ID specified in XADD must be greater than 0-0" } }
-    if id.ms < last.ms || (id.ms == last.ms && id.seq <= last.seq) { fail small }
+    if id == FIRST_ID { fail CmdError { msg: "ERR The ID specified in XADD must be greater than 0-0" } }
+    if id <= last { fail small }
     id
 }
 
@@ -119,36 +108,29 @@ fn max_len(a: Vec<Vec<u8>>, at: u64) -> (u64, u64) fails { CmdError } {
     (n.to_u64(), i)
 }
 
-/// The first ID a range starting at `b` includes: `-`, `id` or `(id`.
-pub fn range_start(b: Vec<u8>) -> Id fails { CmdError } {
-    if b.len() == 1 && b[0] == 45 { return Id { ms: 0, seq: 0 } }
-    if b.len() == 1 && b[0] == 43 { return Id { ms: std.u64.MAX, seq: std.u64.MAX } }
-    if b.len() > 1 && b[0] == 40 {
-        let id = parse_id(b.view_of()[1..].to_vec(), 0)?
-        if id.seq < std.u64.MAX { return Id { ms: id.ms, seq: id.seq + 1 } }
-        if id.ms < std.u64.MAX { return Id { ms: id.ms + 1, seq: 0 } }
-        fail CmdError { msg: "ERR invalid start ID for the interval" }
-    }
-    parse_id(b, 0)?
+/// The first ID a range starting at `b` includes: `-`, `+`, `id` or `(id`.
+pub fn range_start(b: [u8]) -> Id fails { CmdError } {
+    if b.len() == 1 && b[0] == '-' { return FIRST_ID }
+    if b.len() == 1 && b[0] == '+' { return LAST_ID }
+    if b.len() < 2 || b[0] != '(' { return parse_id(b, 0)? }
+    next_after(parse_id(b[1..], 0)?) ?? fail CmdError { msg: "ERR invalid start ID for the interval" }
 }
 
-pub fn range_end(b: Vec<u8>) -> Id fails { CmdError } {
-    let top = std.u64.MAX
-    if b.len() == 1 && b[0] == 45 { return Id { ms: 0, seq: 0 } }
-    if b.len() == 1 && b[0] == 43 { return Id { ms: top, seq: top } }
-    if b.len() > 1 && b[0] == 40 {
-        let id = parse_id(b.view_of()[1..].to_vec(), top)?
-        if id.seq > 0 { return Id { ms: id.ms, seq: id.seq - 1 } }
-        if id.ms > 0 { return Id { ms: id.ms - 1, seq: top } }
-        fail CmdError { msg: "ERR invalid end ID for the interval" }
-    }
-    parse_id(b, top)?
+/// The last ID a range ending at `b` includes.
+pub fn range_end(b: [u8]) -> Id fails { CmdError } {
+    if b.len() == 1 && b[0] == '-' { return FIRST_ID }
+    if b.len() == 1 && b[0] == '+' { return LAST_ID }
+    if b.len() < 2 || b[0] != '(' { return parse_id(b, std.u64.MAX)? }
+    let id = parse_id(b[1..], std.u64.MAX)?
+    if id.seq > 0 { return Id { ms: id.ms, seq: id.seq - 1 } }
+    if id.ms > 0 { return Id { ms: id.ms - 1, seq: std.u64.MAX } }
+    fail CmdError { msg: "ERR invalid end ID for the interval" }
 }
 
 /// `MINID [~|=] id [LIMIT c]`, like `max_len`.
 fn min_id(a: Vec<Vec<u8>>, at: u64) -> (Id, u64) fails { CmdError } {
     let i = at + 1
-    if i < a.len() && a[i].len() == 1 && (a[i][0] == 126 || a[i][0] == 61) { i += 1 }
+    if i < a.len() && a[i].len() == 1 && (a[i][0] == '~' || a[i][0] == '=') { i += 1 }
     if i >= a.len() { fail syntax() }
     let id = parse_id(a[i], 0)?
     i += 1
@@ -173,23 +155,22 @@ fn x_add(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         }
         if opt == "MINID" {
             let got = min_id(a, i)?
-            min = .Some(got.0.clone())
+            min = .Some(got.0)
             continue(got.1)
         }
         break i
     }
     if at + 2 >= a.len() || (a.len() - at - 1) % 2 != 0 { fail wrong_args("xadd") }
-    if !create && !db.expect(key, T_STREAM)? { return .Nil }
+    if !create && !db.expect(key, .Stream)? { return .Nil }
     let last = stream_last(mut db, key)?
     let id = next_id(last, a[at], db.now_ms)?
-    let fields: Vec<Vec<u8>> = []
-    for i in at + 1..a.len() { fields.push(a[i].clone()) }
-    let slot = db.open(key, T_STREAM)?
+    let fields = a.view_of()[at + 1..].to_vec()
+    let slot = db.open(key, .Stream)?
     let all = db.streams.values_view_mut()
     append(mut all[slot], id, move fields)
     if max is .Some(n) { let _ = trim_to(mut all[slot], n) }
     if min is .Some(floor) { let _ = trim_to(mut all[slot], all[slot].entries.len() - before(all[slot], floor, false)) }
-    .Bulk(id_text(id.ms, id.seq))
+    .Bulk(id_text(id))
 }
 
 fn x_range(mut db: Db, a: Vec<Vec<u8>>, rev: bool) -> Reply fails { CmdError } {
@@ -198,7 +179,7 @@ fn x_range(mut db: Db, a: Vec<Vec<u8>>, rev: bool) -> Reply fails { CmdError } {
     let top = std.u64.MAX
     let count = if a.len() == 6 && upper(a[4]) == "COUNT" { int(a[5])?.to_u64() } else { top }
     let out: Vec<Reply> = []
-    if db.expect(a[1], T_STREAM)? && db.streams.get_view(a[1]) is .Some(s) {
+    if db.expect(a[1], .Stream)? && db.streams.get_view(a[1]) is .Some(s) {
         let from = before(s, lo, false)
         let to = std.num.max(from, before(s, hi, true))
         for k in 0..std.num.min(to - from, count) {
@@ -236,7 +217,7 @@ fn x_read(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     for k in 0..half {
         let key = a[first + k].clone()
         let spec = a[first + half + k].clone()
-        let _ = db.expect(key, T_STREAM)?
+        let _ = db.expect(key, .Stream)?
         if spec.len() == 1 && spec[0] == '$' { continue }
         let since = parse_id(spec, 0)?
         let found: Vec<Reply> = []
@@ -264,8 +245,8 @@ pub fn pin_stream_ids(mut db: Db, mut a: Vec<Vec<u8>>) {
             for k in 0..half {
                 let at = i + 1 + half + k
                 if a[at].len() == 1 && a[at][0] == '$' {
-                    let last = try { stream_last(mut db, a[i + 1 + k])? } catch { CmdError { .. } => Id { ms: 0, seq: 0 } }
-                    a[at] = id_text(last.ms, last.seq)
+                    let last = try { stream_last(mut db, a[i + 1 + k])? } catch { CmdError { .. } => FIRST_ID }
+                    a[at] = id_text(last)
                 }
             }
             return
@@ -288,15 +269,15 @@ pub fn stream_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { C
             if kind == "MAXLEN" {
                 let got = max_len(a, 2)?
                 if got.1 != a.len() { fail syntax() }
-                if !db.expect(key, T_STREAM)? { return .Int(0) }
-                let slot = db.open(key, T_STREAM)?
+                if !db.expect(key, .Stream)? { return .Int(0) }
+                let slot = db.open(key, .Stream)?
                 let all = db.streams.values_view_mut()
                 .Int(trim_to(mut all[slot], got.0).to_i64())
             } else if kind == "MINID" {
                 let got = min_id(a, 2)?
                 if got.1 != a.len() { fail syntax() }
-                if !db.expect(key, T_STREAM)? { return .Int(0) }
-                let slot = db.open(key, T_STREAM)?
+                if !db.expect(key, .Stream)? { return .Int(0) }
+                let slot = db.open(key, .Stream)?
                 let all = db.streams.values_view_mut()
                 .Int(trim_to(mut all[slot], all[slot].entries.len() - before(all[slot], got.0, false)).to_i64())
             } else {
@@ -307,10 +288,12 @@ pub fn stream_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { C
             need(a, 3)?
             let ids: Vec<Id> = []
             for i in 2..a.len() { ids.push(parse_id(a[i], 0)?) }
-            if !db.expect(key, T_STREAM)? { return .Int(0) }
-            let slot = db.open(key, T_STREAM)?
+            if !db.expect(key, .Stream)? { return .Int(0) }
+            let slot = db.open(key, .Stream)?
             let all = db.streams.values_view_mut()
-            .Int(remove_ids(mut all[slot], ids).to_i64())
+            let n: i64 = 0
+            for id in ids { if remove_id(mut all[slot], id) { n += 1 } }
+            .Int(n)
         }
         _ => fail missing(name),
     }

@@ -87,6 +87,9 @@ pub fn number14(x: f64) -> str {
 
 pub fn bulk(b: [u8]) -> Reply { .Bulk(b.to_vec()) }
 
+/// A bulk string of our own.
+pub fn word(s: str) -> Reply { .Bulk(bytes(s)) }
+
 pub fn bulk_list(move items: Vec<Vec<u8>>) -> Vec<Reply> {
     let out: Vec<Reply> = Vec.with_capacity(items.len())
     for it in move items { out.push(.Bulk(move it)) }

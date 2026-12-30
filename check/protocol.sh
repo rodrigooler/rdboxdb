@@ -65,6 +65,14 @@ printf '%s\r\n' 'watch k' 'multi' 'set k mine' 'exec' 'get k' >/dev/null
 sleep 0.2
 redis-cli -p "$p" set k theirs
 wait
+echo "== DUMP and COPY do not break a watch"
+redis-cli -p "$p" flushall
+redis-cli -p "$p" set k v
+{ printf 'watch k\r\n'; sleep 0.4; printf 'multi\r\nset k mine\r\nexec\r\nget k\r\n'; } | wire 2 &
+sleep 0.2
+redis-cli -p "$p" dump k >/dev/null
+redis-cli -p "$p" copy k k2
+wait
 echo "== sharded pub/sub"
 { printf 'ssubscribe sh\r\n'; sleep 0.5; printf 'sunsubscribe\r\n'; } | wire 2 &
 sleep 0.2

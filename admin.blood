@@ -92,7 +92,7 @@ pub fn server_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { C
             .Int(0)
         }
         "ROLE" => {
-            .Array([bulk(bytes("master")), .Int(0), .Array([])])
+            .Array([word("master"), .Int(0), .Array([])])
         }
         "REPLICAOF" | "SLAVEOF" => {
             if upper(a[1]) != "NO" || upper(a[2]) != "ONE" { fail unsupported("replication") }
@@ -109,7 +109,7 @@ pub fn server_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { C
         "ACL" => {
             let sub = upper(a[1])
             if sub == "WHOAMI" && a.len() == 2 {
-                bulk(bytes("default"))
+                word("default")
             } else if sub == "USERS" && a.len() == 2 {
                 bulks([bytes("default")])
             } else {

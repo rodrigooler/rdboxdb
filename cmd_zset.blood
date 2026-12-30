@@ -1,12 +1,12 @@
 namespace rdbx
 
 fn z_len(mut db: Db, key: Vec<u8>) -> u64 fails { CmdError } {
-    if db.expect(key, T_ZSET)? && db.zsets.get_view(key) is .Some(z) { z.len() } else { 0 }
+    if db.expect(key, .ZSet)? && db.zsets.get_view(key) is .Some(z) { z.len() } else { 0 }
 }
 
 /// The members ranked `[from, to)`, lowest score first.
 fn z_slice(mut db: Db, key: Vec<u8>, from: u64, to: u64) -> Vec<ZItem> fails { CmdError } {
-    if db.expect(key, T_ZSET)? && db.zsets.get_view(key) is .Some(z) { z.range(from, to) } else { [] }
+    if db.expect(key, .ZSet)? && db.zsets.get_view(key) is .Some(z) { z.range(from, to) } else { [] }
 }
 
 /// The ranks `[from, to)` that redis-style index bounds select, counted from the top when `rev`.
@@ -17,21 +17,21 @@ fn z_by_rank(mut db: Db, key: Vec<u8>, start: i64, stop: i64, rev: bool) -> (u64
 }
 
 fn z_score(mut db: Db, key: Vec<u8>, member: Vec<u8>) -> Option<f64> fails { CmdError } {
-    if db.expect(key, T_ZSET)? && db.zsets.get_view(key) is .Some(z) { z.score(member) } else { .None }
+    if db.expect(key, .ZSet)? && db.zsets.get_view(key) is .Some(z) { z.score(member) } else { .None }
 }
 
 /// A NaN has no place in the order.
 fn z_write(mut db: Db, key: Vec<u8>, member: Vec<u8>, score: f64) fails { CmdError } {
     if std.f64.is_nan(score) { fail CmdError { msg: "ERR resulting score is not a number (NaN)" } }
-    let i = db.open(key, T_ZSET)?
+    let i = db.open(key, .ZSet)?
     let all = db.zsets.values_view_mut()
     all[i].put(member, score)
 }
 
 fn z_delete(mut db: Db, key: Vec<u8>, members: Vec<Vec<u8>>) -> i64 fails { CmdError } {
     let n: i64 = 0
-    if db.expect(key, T_ZSET)? {
-        let i = db.open(key, T_ZSET)?
+    if db.expect(key, .ZSet)? {
+        let i = db.open(key, .ZSet)?
         let all = db.zsets.values_view_mut()
         for m in members { if all[i].remove(m) { n += 1 } }
         db.drop_if_empty(key)
@@ -52,7 +52,7 @@ fn bound(b: [u8]) -> Bound fails { CmdError } {
 
 /// The ranks `[from, to)` whose scores sit between the bounds.
 fn z_between(mut db: Db, key: Vec<u8>, lo: Bound, hi: Bound) -> (u64, u64) fails { CmdError } {
-    if db.expect(key, T_ZSET)? && db.zsets.get_view(key) is .Some(z) {
+    if db.expect(key, .ZSet)? && db.zsets.get_view(key) is .Some(z) {
         let from = z.below(lo.value, lo.open)
         (from, std.num.max(from, z.below(hi.value, !hi.open)))
     } else {
@@ -353,9 +353,9 @@ fn store_zset(mut db: Db, key: Vec<u8>, items: Vec<ZItem>) -> Reply {
     if items.len() == 0 {
         let _ = db.remove_key(key)
     } else {
-        let item = Item.new(T_ZSET)
-        for it in items { item.zset.put(it.member, it.score) }
-        db.place(key, move item)
+        let z = ZSet.new()
+        for it in items { z.put(it.member, it.score) }
+        db.put_value(key, .ZSet(move z))
     }
     .Int(items.len().to_i64())
 }
@@ -364,12 +364,12 @@ fn store_zset(mut db: Db, key: Vec<u8>, items: Vec<ZItem>) -> Reply {
 fn weighted(mut db: Db, key: Vec<u8>) -> Map<Vec<u8>, f64> fails { CmdError } {
     let out: Map<Vec<u8>, f64> = Map.new()
     let kind = db.kind(key)
-    if kind == T_ZSET && db.zsets.get_view(key) is .Some(z) {
+    if kind == .ZSet && db.zsets.get_view(key) is .Some(z) {
         for it in z.range(0, z.len()) { out.insert(it.member.clone(), it.score) }
-    } else if kind == T_SET && db.sets.get_view(key) is .Some(s) {
+    } else if kind == .Set && db.sets.get_view(key) is .Some(s) {
         for m in s.keys_view() { out.insert(m.clone(), 1.0) }
-    } else if kind != T_NONE {
-        fail CmdError { msg: "WRONGTYPE Operation against a key holding the wrong kind of value" }
+    } else if kind != .Missing {
+        fail wrong_type()
     }
     out
 }

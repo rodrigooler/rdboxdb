@@ -25,7 +25,7 @@ pub fn mpop_args(a: Vec<Vec<u8>>, at: u64, left: str, right: str) -> MPop fails 
 
 fn pop_first(mut db: Db, a: Vec<Vec<u8>>, m: MPop) -> Option<Reply> fails { CmdError } {
     for k in m.first..m.first + m.keys {
-        if !db.expect(a[k], T_LIST)? { continue }
+        if !db.expect(a[k], .List)? { continue }
         let out: Vec<Reply> = []
         loop (n: i64 = 0) {
             if n >= m.count { break }
@@ -38,8 +38,8 @@ fn pop_first(mut db: Db, a: Vec<Vec<u8>>, m: MPop) -> Option<Reply> fails { CmdE
 }
 
 fn push_existing(mut db: Db, a: Vec<Vec<u8>>, left: bool) -> Reply fails { CmdError } {
-    if !db.expect(a[1], T_LIST)? { return .Int(0) }
-    let i = db.open(a[1], T_LIST)?
+    if !db.expect(a[1], .List)? { return .Int(0) }
+    let i = db.open(a[1], .List)?
     let all = db.lists.values_view_mut()
     for k in 2..a.len() {
         if left { all[i].push_front(a[k]) } else { all[i].push_back(a[k]) }
@@ -50,7 +50,7 @@ fn push_existing(mut db: Db, a: Vec<Vec<u8>>, left: bool) -> Reply fails { CmdEr
 fn insert(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let side = upper(a[2])
     if side != "BEFORE" && side != "AFTER" { fail syntax() }
-    if !db.expect(a[1], T_LIST)? { return .Int(0) }
+    if !db.expect(a[1], .List)? { return .Int(0) }
     let items = list_range(mut db, a[1], 0, 0 - 1)?
     let at = loop (i: u64 = 0) {
         if i >= items.len() { return .Int(0 - 1) }
@@ -93,7 +93,7 @@ fn position(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         continue(i + 2)
     }
     let found: Vec<Reply> = []
-    if db.expect(a[1], T_LIST)? && db.lists.get_view(a[1]) is .Some(l) {
+    if db.expect(a[1], .List)? && db.lists.get_view(a[1]) is .Some(l) {
         let skip = rank.unsigned_abs() - 1
         let items = l.all()
         for step in 0..l.len() {

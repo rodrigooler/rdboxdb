@@ -21,17 +21,12 @@ fn copy(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         fail syntax()
     }
     if here == there && a[1] == a[2] { fail CmdError { msg: "ERR source and destination objects are the same" } }
-    if db.take(a[1]) is .Some(item) {
-        let again = item.clone()
-        db.place(a[1], move again)
-        db.select(there)
-        let done = replace || db.kind(a[2]) == T_NONE
-        if done { db.place(a[2], item.clone()) }
-        db.select(here)
-        .Int(if done { 1 } else { 0 })
-    } else {
-        .Int(0)
-    }
+    let .Some(item) = db.copy_of(a[1]) else { return .Int(0) }
+    db.select(there)
+    let done = replace || db.kind(a[2]) == .Missing
+    if done { db.place(a[2], move item) }
+    db.select(here)
+    .Int(if done { 1 } else { 0 })
 }
 
 fn move_key(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
@@ -39,17 +34,14 @@ fn move_key(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let there = database(a[2])?
     if here == there { fail CmdError { msg: "ERR source and destination objects are the same" } }
     db.select(there)
-    let taken = db.kind(a[1]) != T_NONE
+    let taken = db.kind(a[1]) != .Missing
     db.select(here)
     if taken { return .Int(0) }
-    if db.take(a[1]) is .Some(item) {
-        db.select(there)
-        db.place(a[1], item.clone())
-        db.select(here)
-        .Int(1)
-    } else {
-        .Int(0)
-    }
+    let .Some(item) = db.take(a[1]) else { return .Int(0) }
+    db.select(there)
+    db.place(a[1], move item)
+    db.select(here)
+    .Int(1)
 }
 
 fn swap_databases(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
@@ -87,27 +79,27 @@ fn short(items: [Vec<u8>]) -> bool {
 /// The encoding Redis would pick for the value as it is now.
 fn encoding(mut db: Db, key: Vec<u8>) -> str {
     let k = db.kind(key)
-    if k == T_STRING {
+    if k == .Str {
         if db.strs.get_cloned(key) is .Some(s) {
             return if is_integer(s) { "int" } else if s.len() <= 44 { "embstr" } else { "raw" }
         }
     }
-    if k == T_LIST && db.lists.get_view(key) is .Some(l) {
+    if k == .List && db.lists.get_view(key) is .Some(l) {
         let size: u64 = 0
         for v in l.all() { size += v.len() + 2 }
         return if size <= 8100 { "listpack" } else { "quicklist" }
     }
-    if k == T_HASH && db.hashes.get_view(key) is .Some(h) {
+    if k == .Hash && db.hashes.get_view(key) is .Some(h) {
         if h.len() > 512 || !short(h.keys_view()) || !short(h.values_view()) { return "hashtable" }
         return if db.hexp.contains(key) { "listpackex" } else { "listpack" }
     }
-    if k == T_SET && db.sets.get_view(key) is .Some(s) {
+    if k == .Set && db.sets.get_view(key) is .Some(s) {
         let ints = s.len() <= 512
         for m in s.keys_view() { if ints && !is_integer(m) { ints = false } }
         if ints { return "intset" }
         return if s.len() <= 128 && short(s.keys_view()) { "listpack" } else { "hashtable" }
     }
-    if k == T_ZSET && db.zsets.get_view(key) is .Some(z) {
+    if k == .ZSet && db.zsets.get_view(key) is .Some(z) {
         return if z.len() <= 128 && short(z.scores.keys_view()) { "listpack" } else { "skiplist" }
     }
     "stream"
@@ -118,7 +110,7 @@ fn object(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     if a.len() != 3 || (sub != "ENCODING" && sub != "REFCOUNT" && sub != "IDLETIME" && sub != "FREQ") {
         fail CmdError { msg: "ERR unknown subcommand or wrong number of arguments for '${text(a[1])}'. Try OBJECT HELP." }
     }
-    if db.kind(a[2]) == T_NONE { return .Nil }
+    if db.kind(a[2]) == .Missing { return .Nil }
     if sub == "ENCODING" { return bulk(bytes(encoding(mut db, a[2]))) }
     if sub == "FREQ" { fail CmdError { msg: "ERR An LFU maxmemory policy is not selected, access frequency not tracked. Please note that when switching between policies at runtime LFU and LRU data will take some time to adjust." } }
     fail CmdError { msg: "ERR OBJECT $sub is not supported by rdboxdb (no reference counts or idle times)" }
@@ -140,12 +132,12 @@ fn pattern_value(mut db: Db, pattern: Vec<u8>, element: Vec<u8>) -> Option<Vec<u
     let key = concat(concat(pattern.view_of()[0..star], element), pattern.view_of()[star + 1..arrow])
     let kind = db.kind(key)
     if arrow < pattern.len() {
-        if kind != T_HASH { return .None }
+        if kind != .Hash { return .None }
         let field = pattern.view_of()[arrow + 2..].to_vec()
         if db.hashes.get_view(key) is .Some(h) { return h.get_cloned(field) }
         return .None
     }
-    if kind != T_STRING { return .None }
+    if kind != .Str { return .None }
     db.strs.get_cloned(key)
 }
 
@@ -176,21 +168,21 @@ fn sort(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         fail syntax()
     }
     let kind = db.kind(a[1])
-    if kind != T_NONE && kind != T_LIST && kind != T_SET && kind != T_ZSET { fail CmdError { msg: "WRONGTYPE Operation against a key holding the wrong kind of value" } }
+    if kind != .Missing && kind != .List && kind != .Set && kind != .ZSet { fail wrong_type() }
     let items: Vec<Vec<u8>> = []
-    if kind == T_LIST && db.lists.get_view(a[1]) is .Some(l) {
+    if kind == .List && db.lists.get_view(a[1]) is .Some(l) {
         for v in l.all() { items.push(v.clone()) }
     }
-    if kind == T_SET && db.sets.get_view(a[1]) is .Some(s) {
+    if kind == .Set && db.sets.get_view(a[1]) is .Some(s) {
         for m in s.keys_view() { items.push(m.clone()) }
     }
-    if kind == T_ZSET && db.zsets.get_view(a[1]) is .Some(z) {
+    if kind == .ZSet && db.zsets.get_view(a[1]) is .Some(z) {
         for it in z.range(0, z.len()) { items.push(it.member.clone()) }
     }
     // A `BY` without `*` keeps the stored order, except that stored sets get sorted.
     let sorting = true
     if by is .Some(p) && !p.contains(42) { sorting = false }
-    if !sorting && kind == T_SET && store.is_some() {
+    if !sorting && kind == .Set && store.is_some() {
         sorting = true
         alpha = true
         by = .None
@@ -243,9 +235,7 @@ fn sort(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         if size == 0 {
             let _ = db.remove_key(dest)
         } else {
-            let item = Item.new(T_LIST)
-            item.list = move stored
-            db.place(dest, move item)
+            db.put_value(dest, .List(move stored))
         }
         return .Int(size.to_i64())
     }
@@ -258,9 +248,9 @@ pub fn generic_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { 
         "MOVE" => move_key(mut db, a)?,
         "SWAPDB" => swap_databases(mut db, a)?,
         "RENAMENX" => {
-            if db.kind(a[1]) == T_NONE { fail CmdError { msg: "ERR no such key" } }
-            if db.kind(a[2]) != T_NONE { return .Int(0) }
-            if db.take(a[1]) is .Some(item) { db.place(a[2], item.clone()) }
+            if db.kind(a[1]) == .Missing { fail CmdError { msg: "ERR no such key" } }
+            if db.kind(a[2]) != .Missing { return .Int(0) }
+            if move db.take(a[1]) is .Some(item) { db.place(a[2], move item) }
             .Int(1)
         }
         "RANDOMKEY" => {
@@ -269,11 +259,11 @@ pub fn generic_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { 
         }
         "TOUCH" => {
             let n: i64 = 0
-            for i in 1..a.len() { if db.kind(a[i]) != T_NONE { n += 1 } }
+            for i in 1..a.len() { if db.kind(a[i]) != .Missing { n += 1 } }
             .Int(n)
         }
         "EXPIRETIME" | "PEXPIRETIME" => {
-            if db.kind(a[1]) == T_NONE {
+            if db.kind(a[1]) == .Missing {
                 .Int(0 - 2)
             } else if db.expires.lookup(a[1]) is .Some(at) {
                 .Int((if name == "EXPIRETIME" { (at + 500) / 1000 } else { at }).to_i64())
@@ -283,13 +273,7 @@ pub fn generic_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { 
         }
         "OBJECT" => object(mut db, a)?,
         "SORT" | "SORT_RO" => sort(mut db, name, a)?,
-        "DUMP" => if db.take(a[1]) is .Some(item) {
-            let payload = dump(item)
-            db.place(a[1], item.clone())
-            .Bulk(payload)
-        } else {
-            .Nil
-        },
+        "DUMP" => if db.copy_of(a[1]) is .Some(item) { .Bulk(dump(item)) } else { .Nil },
         "RESTORE" => restore(mut db, a)?,
         _ => fail missing(name),
     }

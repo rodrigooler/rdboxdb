@@ -16,11 +16,11 @@ fn fields_at(a: Vec<Vec<u8>>, at: u64, per: u64) -> (u64, u64) fails { CmdError 
 }
 
 fn has_field(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> bool fails { CmdError } {
-    db.expect(key, T_HASH)? && db.hashes.get_view(key) is .Some(h) && h.contains(field)
+    db.expect(key, .Hash)? && db.hashes.get_view(key) is .Some(h) && h.contains(field)
 }
 
 fn field_value(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> Reply fails { CmdError } {
-    if db.expect(key, T_HASH)? && db.hashes.get_view(key) is .Some(h) && h.get_cloned(field) is .Some(v) { return .Bulk(v.clone()) }
+    if db.expect(key, .Hash)? && db.hashes.get_view(key) is .Some(h) && h.get_cloned(field) is .Some(v) { return .Bulk(v.clone()) }
     .Nil
 }
 
@@ -55,7 +55,7 @@ pub fn clear_deadline(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> bool {
 pub fn delete_field(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> bool fails { CmdError } {
     if !has_field(mut db, key, field)? { return false }
     let _ = clear_deadline(mut db, key, field)
-    let i = db.open(key, T_HASH)?
+    let i = db.open(key, .Hash)?
     let all = db.hashes.values_view_mut()
     // Redis keeps field order only while the hash is small.
     let _ = if all[i].len() <= 128 { all[i].shift_remove(field) } else { all[i].remove(field) }
@@ -80,7 +80,7 @@ fn expire_fields(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdErr
     let flag = upper(a[3])
     let flagged = flag == "NX" || flag == "XX" || flag == "GT" || flag == "LT"
     let got = fields_at(a, if flagged { 4 } else { 3 }, 1)?
-    let _ = db.expect(a[1], T_HASH)?
+    let _ = db.expect(a[1], .Hash)?
     let out: Vec<Reply> = []
     for i in got.0..got.0 + got.1 {
         if !has_field(mut db, a[1], a[i])? {
@@ -104,7 +104,7 @@ fn expire_fields(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdErr
 
 fn field_times(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let got = fields_at(a, 2, 1)?
-    let _ = db.expect(a[1], T_HASH)?
+    let _ = db.expect(a[1], .Hash)?
     let out: Vec<Reply> = []
     for i in got.0..got.0 + got.1 {
         if !has_field(mut db, a[1], a[i])? {
@@ -135,7 +135,7 @@ fn get_and(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let at: u64 = if timed { when(db, "hgetex", option, a[3])? } else { 0 }
     let start: u64 = if timed { 4 } else if option == "PERSIST" { 3 } else { 2 }
     let got = fields_at(a, start, 1)?
-    let _ = db.expect(a[1], T_HASH)?
+    let _ = db.expect(a[1], .Hash)?
     let out: Vec<Reply> = []
     for i in got.0..got.0 + got.1 {
         out.push(field_value(mut db, a[1], a[i])?)
@@ -152,7 +152,7 @@ fn get_and(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
 }
 
 fn store_field(mut db: Db, key: Vec<u8>, field: Vec<u8>, value: Vec<u8>) fails { CmdError } {
-    let i = db.open(key, T_HASH)?
+    let i = db.open(key, .Hash)?
     let all = db.hashes.values_view_mut()
     let _ = hash_put(mut all[i], field, value)
 }
@@ -178,7 +178,7 @@ fn set_fields(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         fail syntax()
     }
     let got = fields_at(a, start, 2)?
-    let _ = db.expect(a[1], T_HASH)?
+    let _ = db.expect(a[1], .Hash)?
     for k in 0..got.1 {
         let exists = has_field(mut db, a[1], a[got.0 + 2 * k])?
         if (fnx && exists) || (fxx && !exists) { return .Int(0) }
@@ -204,7 +204,7 @@ fn random_fields(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     if a.len() > 4 || (a.len() == 4 && !values) { fail syntax() }
     let names: Vec<Vec<u8>> = []
     let vals: Vec<Vec<u8>> = []
-    if db.expect(a[1], T_HASH)? && db.hashes.get_view(a[1]) is .Some(h) {
+    if db.expect(a[1], .Hash)? && db.hashes.get_view(a[1]) is .Some(h) {
         for n in h.keys_view() { names.push(n.clone()) }
         for v in h.values_view() { vals.push(v.clone()) }
     }

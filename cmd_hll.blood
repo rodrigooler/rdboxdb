@@ -55,7 +55,7 @@ fn hll_new() -> Vec<u8> {
 }
 
 fn hll_load(mut db: Db, key: Vec<u8>) -> Option<Vec<u8>> fails { CmdError } {
-    if !db.expect(key, T_STRING)? { return .None }
+    if !db.expect(key, .Str)? { return .None }
     let v = db.strs.get_cloned(key) ?? []
     if v.len() != HLL_LEN || v[0] != 'H' || v[1] != 'Y' || v[2] != 'L' || v[3] != 'L' || v[4] != 0 {
         fail CmdError { msg: "WRONGTYPE Key is not a valid HyperLogLog string value." }

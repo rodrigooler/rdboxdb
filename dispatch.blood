@@ -6,7 +6,7 @@ pub const INFO_TEXT: str = "# Server\r\nredis_version:7.4.0\r\nredis_mode:standa
 pub fn refusal(db: Db, name: str, a: Vec<Vec<u8>>) -> Option<str> {
     if db.arity.lookup(name) is .Some(want) {
         let n = a.len().to_i64()
-        if (want > 0 && n != want) || (want < 0 && n < 0 - want) { return Option<str>.Some("ERR wrong number of arguments for '${std.text.lower(name)}' command") }
+        if (want > 0 && n != want) || (want < 0 && n < 0 - want) { return .Some("ERR wrong number of arguments for '${std.text.lower(name)}' command") }
         return .None
     }
     let msg = "ERR unknown command '${text(a[0])}'"
@@ -16,7 +16,7 @@ pub fn refusal(db: Db, name: str, a: Vec<Vec<u8>>) -> Option<str> {
         msg.push("'${text(a[i])}' ")
     }
     msg.push(" (not implemented by rdboxdb)")
-    Option<str>.Some(move msg)
+    .Some(move msg)
 }
 
 fn route(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
@@ -55,31 +55,16 @@ fn exec_known(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply {
     try { route(mut db, name, a)? } catch { CmdError { msg } => .Error(msg) }
 }
 
-pub fn sha_hex(data: [u8]) -> str {
-    let digest = std.crypto.sha1(data)
-    let digits = "0123456789abcdef"
-    let out: Vec<u8> = []
-    for b in digest {
-        out.push(digits.byte((b >> 4).to_u64()))
-        out.push(digits.byte((b & 15).to_u64()))
-    }
-    text(out)
-}
+pub fn sha_hex(data: [u8]) -> str { std.enc.hex_str(std.crypto.sha1(data)) }
 
 /// A script body without its `#!lua` line (kept blank, so line numbers hold) and whether it says `no-writes`.
 fn shebang(source: Vec<u8>) -> (Vec<u8>, bool) fails { CmdError } {
     if source.len() < 2 || source[0] != '#' || source[1] != '!' { return (source.clone(), false) }
-    let end = loop (i: u64 = 0) {
-        if i >= source.len() || source[i] == '\n' { break i }
-        continue(i + 1)
-    }
+    let end = std.bytes.find(source, 0, source.len(), "\n")
     let words = text(source.view_of()[2..end]).trim().split(" ")
     let engine = words[0].trim()
     if engine != "lua" { fail CmdError { msg: "ERR Unexpected engine in script shebang: $engine" } }
-    let read_only = false
-    for i in 1..words.len() {
-        if words[i].starts_with("flags=") { read_only = words[i].contains("no-writes") }
-    }
+    let read_only = words.any { w => w.starts_with("flags=") && w.contains("no-writes") }
     (source.view_of()[end..source.len()].to_vec(), read_only)
 }
 
@@ -88,9 +73,8 @@ fn keys_and_args(a: Vec<Vec<u8>>, mut keys: Vec<Vec<u8>>, mut argv: Vec<Vec<u8>>
     if numkeys < 0 { fail CmdError { msg: "ERR Number of keys can't be negative" } }
     if numkeys.to_u64() > a.len() - 3 { fail CmdError { msg: "ERR Number of keys can't be greater than number of args" } }
     let split = 3 + numkeys.to_u64()
-    for i in 3..a.len() {
-        if i < split { keys.push(a[i].clone()) } else { argv.push(a[i].clone()) }
-    }
+    keys = a.view_of()[3..split].to_vec()
+    argv = a.view_of()[split..].to_vec()
 }
 
 fn eval(mut db: Db, mut scripts: Map<str, Vec<u8>>, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
@@ -115,7 +99,7 @@ fn script(mut scripts: Map<str, Vec<u8>>, a: Vec<Vec<u8>>) -> Reply fails { CmdE
         need(a, 3)?
         let sha = sha_hex(a[2])
         if !scripts.contains(sha) { scripts.insert(sha.clone(), a[2].clone()) }
-        bulk(bytes(sha))
+        word(sha)
     } else if sub == "EXISTS" {
         let out: Vec<Reply> = []
         for i in 2..a.len() { out.push(.Int(if scripts.contains(text(a[i])) { 1 } else { 0 })) }

@@ -6,23 +6,30 @@ pub fn need(a: Vec<Vec<u8>>, n: u64) fails { CmdError } {
     if a.len() < n { fail wrong_args(text(a[0])) }
 }
 
-fn type_name(k: u8) -> str {
-    if k == T_STRING { "string" } else if k == T_LIST { "list" } else if k == T_HASH { "hash" }
-    else if k == T_SET { "set" } else if k == T_ZSET { "zset" } else if k == T_STREAM { "stream" } else { "none" }
+fn type_name(k: Kind) -> str {
+    match k {
+        .Missing => "none",
+        .Str => "string",
+        .List => "list",
+        .Hash => "hash",
+        .Set => "set",
+        .ZSet => "zset",
+        .Stream => "stream",
+    }
 }
 
 pub fn live_keys(mut db: Db, pattern: [u8]) -> Vec<Vec<u8>> {
     let all = db.all_keys()
     let out: Vec<Vec<u8>> = []
     for k in all {
-        if db.kind(k) != T_NONE && glob(pattern, k) { out.push(k.clone()) }
+        if db.kind(k) != .Missing && glob(pattern, k) { out.push(k.clone()) }
     }
     out
 }
 
 /// Sets the death time of an existing key; a time already past deletes it.
 fn expire_at(mut db: Db, key: Vec<u8>, at: i64, flag: str) -> Reply fails { CmdError } {
-    if db.kind(key) == T_NONE { return .Int(0) }
+    if db.kind(key) == .Missing { return .Int(0) }
     let old = db.expires.lookup(key)
     if flag == "NX" && old.is_some() { return .Int(0) }
     if flag == "XX" && old.is_none() { return .Int(0) }
@@ -46,14 +53,14 @@ pub fn keys_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             need(a, 2)?
             let n: i64 = 0
             for i in 1..a.len() {
-                if db.kind(a[i]) != T_NONE && db.remove_key(a[i]) { n += 1 }
+                if db.kind(a[i]) != .Missing && db.remove_key(a[i]) { n += 1 }
             }
             .Int(n)
         }
         "EXISTS" => {
             need(a, 2)?
             let n: i64 = 0
-            for i in 1..a.len() { if db.kind(a[i]) != T_NONE { n += 1 } }
+            for i in 1..a.len() { if db.kind(a[i]) != .Missing { n += 1 } }
             .Int(n)
         }
         "TYPE" => {
@@ -69,7 +76,7 @@ pub fn keys_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
         }
         "TTL" | "PTTL" => {
             need(a, 2)?
-            if db.kind(a[1]) == T_NONE {
+            if db.kind(a[1]) == .Missing {
                 .Int(0 - 2)
             } else if db.expires.lookup(a[1]) is .Some(at) {
                 let left = (at - db.now_ms).to_i64()
@@ -80,7 +87,7 @@ pub fn keys_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
         }
         "PERSIST" => {
             need(a, 2)?
-            let had = db.kind(a[1]) != T_NONE && db.expires.remove(a[1]).is_some()
+            let had = db.kind(a[1]) != .Missing && db.expires.remove(a[1]).is_some()
             if had { db.touch(a[1]) }
             .Int(if had { 1 } else { 0 })
         }
@@ -128,9 +135,9 @@ pub fn keys_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
 }
 
 fn rename(mut db: Db, from: Vec<u8>, to: Vec<u8>) fails { CmdError } {
-    if db.kind(from) == T_NONE { fail CmdError { msg: "ERR no such key" } }
+    if db.kind(from) == .Missing { fail CmdError { msg: "ERR no such key" } }
     if from == to { return }
-    if db.take(from) is .Some(item) { db.place(to, item.clone()) }
+    if move db.take(from) is .Some(item) { db.place(to, move item) }
 }
 
 fn flush_space(mut db: Db) {

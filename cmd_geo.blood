@@ -73,7 +73,7 @@ fn distance(a: Point, b: Point) -> f64 {
 fn four(x: f64) -> Reply {
     let n = std.f64.round(x * 10000.0).to_u64()
     let frac = "${n % 10000 + 10000}"
-    .Bulk(bytes("${n / 10000}.${frac[1..5]}"))
+    word("${n / 10000}.${frac[1..5]}")
 }
 
 fn unit_of(b: [u8]) -> f64 fails { CmdError } {
@@ -147,7 +147,7 @@ fn options(mut db: Db, key: Vec<u8>, a: Vec<Vec<u8>>, at: u64, mut s: Search, na
     let storing = name == "GEORADIUS" || name == "GEORADIUSBYMEMBER"
     let froms: u64 = 0
     let bys: u64 = 0
-    let exists = db.expect(key, T_ZSET)?
+    let exists = db.expect(key, .ZSet)?
     loop (i: u64 = at) {
         if i >= a.len() { break }
         let opt = upper(a[i])
@@ -280,7 +280,7 @@ pub fn geo_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdE
     match name {
         "GEOADD" => geo_add(mut db, a)?,
         "GEOPOS" => {
-            let _ = db.expect(key, T_ZSET)?
+            let _ = db.expect(key, .ZSet)?
             let out: Vec<Reply> = []
             for k in 2..a.len() {
                 if member_point(mut db, key, a[k])? is .Some(p) { out.push(coords(p)) } else { out.push(.NilArray) }
@@ -288,7 +288,7 @@ pub fn geo_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdE
             .Array(out)
         }
         "GEOHASH" => {
-            let _ = db.expect(key, T_ZSET)?
+            let _ = db.expect(key, .ZSet)?
             let out: Vec<Reply> = []
             for k in 2..a.len() {
                 if member_point(mut db, key, a[k])? is .Some(p) {
@@ -329,7 +329,7 @@ pub fn geo_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdE
         "GEORADIUS" | "GEORADIUS_RO" => {
             need(a, 6)?
             let s = blank()
-            let _ = db.expect(key, T_ZSET)?
+            let _ = db.expect(key, .ZSet)?
             s.center = .Some(point(a[2], a[3])?)
             s.radius = radius(a[4])?
             s.unit = unit_of(a[5])?
@@ -340,7 +340,7 @@ pub fn geo_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdE
         "GEORADIUSBYMEMBER" | "GEORADIUSBYMEMBER_RO" => {
             need(a, 5)?
             let s = blank()
-            if db.expect(key, T_ZSET)? {
+            if db.expect(key, .ZSet)? {
                 s.center = member_point(mut db, key, a[2])?
                 if s.center.is_none() { fail CmdError { msg: "ERR could not decode requested zset member" } }
             }

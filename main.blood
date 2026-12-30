@@ -2,7 +2,7 @@ namespace rdbx
 
 /// Starts the program over with `MallocSpaceEfficient=1`, which macOS's malloc only reads at startup: without it,
 /// freed blocks of 8 KB and more never go back to the system. The process keeps its ID, and serves as it is if this fails.
-fn use_lean_malloc() needs { std.os.Libc, std.sys.Env, std.sys.ProcSys } {
+fn use_lean_malloc() needs { std.os.Libc, std.sys.Env, std.sys.ProcSys, std.sys.Stdio } {
     let name = "MallocSpaceEfficient"
     if std.os.DLL_SUFFIX != ".dylib" || std.sys.Env.var(name).is_some() { return }
     try {
@@ -11,7 +11,7 @@ fn use_lean_malloc() needs { std.os.Libc, std.sys.Env, std.sys.ProcSys } {
         for a in std.os.args() { argv.push(a.clone()) }
         let env = std.sys.EnvMap.from(std.sys.Env.vars())?
         std.sys.exec_replace(path, argv, env.set(name, "1")?)?
-    } catch { _ => {} }
+    } catch { std.os.Errno { .. } | std.Malformed { .. } => std.sys.Stdio.eprintln("rdboxdb: serving with the default malloc") }
 }
 
 /// `rdboxdb serve [--port N] [--requirepass PASSWORD]`
@@ -46,8 +46,8 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.En
         serve(port.to_u16(), move password)?
         0
     } catch {
-        std.sys.IoError { kind: _, path: _ } => {
-            std.sys.Stdio.eprintln("rdboxdb: cannot serve on port $port")
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("rdboxdb: cannot serve on port $port: $kind")
             1
         }
     }

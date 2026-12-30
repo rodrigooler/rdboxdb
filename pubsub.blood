@@ -8,96 +8,77 @@ pub struct Delivery {
 
 /// Who listens where; lives in `Db` so that `PUBLISH` also works from Lua.
 pub struct PubSub {
-    channels: Map<Vec<u8>, Map<i32, bool>>
-    patterns: Map<Vec<u8>, Map<i32, bool>>
-    shards: Map<Vec<u8>, Map<i32, bool>>
+    channels: Map<Vec<u8>, Set<i32>>
+    patterns: Map<Vec<u8>, Set<i32>>
+    shards: Map<Vec<u8>, Set<i32>>
     out: Vec<Delivery>
 }
 
 pub fn PubSub.new() -> PubSub { PubSub { channels: Map.new(), patterns: Map.new(), shards: Map.new(), out: [] } }
 
-fn add_fd(mut subs: Map<i32, bool>, fd: i32) { let _ = subs.put(fd, true) }
+/// What a subscription names.
+@derive(Copy, Eq)
+pub enum Topic { Channel, Pattern, Shard }
 
-fn drop_fd(mut subs: Map<i32, bool>, fd: i32) -> bool {
-    let _ = subs.remove(fd)
-    subs.len() == 0
-}
-
-fn listen(mut table: Map<Vec<u8>, Map<i32, bool>>, name: Vec<u8>, fd: i32) {
-    let i = table.ensure(name.clone(), Map.new())
+fn listen(mut table: Map<Vec<u8>, Set<i32>>, name: Vec<u8>, fd: i32) {
+    let i = table.ensure(name.clone(), Set.new())
     let all = table.values_view_mut()
-    add_fd(mut all[i], fd)
+    let _ = all[i].insert(fd)
 }
 
-fn unlisten(mut table: Map<Vec<u8>, Map<i32, bool>>, name: Vec<u8>, fd: i32) {
+fn unlisten(mut table: Map<Vec<u8>, Set<i32>>, name: Vec<u8>, fd: i32) {
     if table.index_of_opt(name) is .Some(i) {
         let all = table.values_view_mut()
-        if drop_fd(mut all[i], fd) { let _ = table.remove(name) }
+        let _ = all[i].remove(fd)
+        if all[i].len() == 0 { let _ = table.remove(name) }
     }
 }
 
-/// `kind`: 0 channel, 1 pattern, 2 shard channel.
-pub fn PubSub.join(mut p: PubSub, name: Vec<u8>, fd: i32, kind: u8) {
-    if kind == 1 { listen(mut p.patterns, name, fd) } else if kind == 2 { listen(mut p.shards, name, fd) } else { listen(mut p.channels, name, fd) }
+pub fn PubSub.join(mut p: PubSub, name: Vec<u8>, fd: i32, topic: Topic) {
+    match topic {
+        .Channel => listen(mut p.channels, name, fd),
+        .Pattern => listen(mut p.patterns, name, fd),
+        .Shard => listen(mut p.shards, name, fd),
+    }
 }
 
-pub fn PubSub.leave(mut p: PubSub, name: Vec<u8>, fd: i32, kind: u8) {
-    if kind == 1 { unlisten(mut p.patterns, name, fd) } else if kind == 2 { unlisten(mut p.shards, name, fd) } else { unlisten(mut p.channels, name, fd) }
+pub fn PubSub.leave(mut p: PubSub, name: Vec<u8>, fd: i32, topic: Topic) {
+    match topic {
+        .Channel => unlisten(mut p.channels, name, fd),
+        .Pattern => unlisten(mut p.patterns, name, fd),
+        .Shard => unlisten(mut p.shards, name, fd),
+    }
 }
 
-fn message(kind: str, pattern: Option<Vec<u8>>, channel: Vec<u8>, body: Vec<u8>) -> Reply {
-    let out: Vec<Reply> = [.Bulk(bytes(kind))]
-    if pattern is .Some(p) { out.push(.Bulk(p.clone())) }
-    out.push(.Bulk(channel.clone()))
-    out.push(.Bulk(body.clone()))
-    .Push(out)
+/// Queues a message for every subscriber in `subs` and returns how many there are.
+fn send(mut out: Vec<Delivery>, subs: Set<i32>, msg: Vec<Vec<u8>>) -> i64 {
+    for fd in subs.items_view() { out.push(Delivery { fd, msg: .Push(bulk_list(msg.clone())) }) }
+    subs.len().to_i64()
 }
 
-/// Queues `body` for every subscriber and returns how many receive it.
 fn publish(mut p: PubSub, channel: Vec<u8>, body: Vec<u8>) -> i64 {
     let n: i64 = 0
-    if p.channels.get_view(channel) is .Some(subs) {
-        for fd in subs.keys_view() {
-            p.out.push(Delivery { fd, msg: message("message", .None, channel, body) })
-            n += 1
-        }
-    }
+    if p.channels.get_view(channel) is .Some(subs) { n += send(mut p.out, subs, [bytes("message"), channel.clone(), body.clone()]) }
     let names = p.patterns.keys_view()
     let lists = p.patterns.values_view()
     for i in 0..names.len() {
-        if !glob(names[i], channel) { continue }
-        for fd in lists[i].keys_view() {
-            p.out.push(Delivery { fd, msg: message("pmessage", Option<Vec<u8>>.Some(names[i].clone()), channel, body) })
-            n += 1
-        }
+        if glob(names[i], channel) { n += send(mut p.out, lists[i], [bytes("pmessage"), names[i].clone(), channel.clone(), body.clone()]) }
     }
     n
 }
 
 fn publish_shard(mut p: PubSub, channel: Vec<u8>, body: Vec<u8>) -> i64 {
-    let n: i64 = 0
-    if p.shards.get_view(channel) is .Some(subs) {
-        for fd in subs.keys_view() {
-            p.out.push(Delivery { fd, msg: message("smessage", .None, channel, body) })
-            n += 1
-        }
-    }
-    n
+    if p.shards.get_view(channel) is .Some(subs) { send(mut p.out, subs, [bytes("smessage"), channel.clone(), body.clone()]) } else { 0 }
 }
 
-fn channel_names(table: Map<Vec<u8>, Map<i32, bool>>, a: Vec<Vec<u8>>) -> Reply {
-    let found: Vec<Vec<u8>> = []
-    for c in table.keys_view() {
-        if a.len() < 3 || glob(a[2], c) { found.push(c.clone()) }
-    }
-    bulks(move found)
+fn channel_names(table: Map<Vec<u8>, Set<i32>>, a: Vec<Vec<u8>>) -> Reply {
+    bulks([c.clone() for c in table.keys_view() if a.len() < 3 || glob(a[2], c)])
 }
 
-fn channel_counts(table: Map<Vec<u8>, Map<i32, bool>>, a: Vec<Vec<u8>>) -> Reply {
+fn channel_counts(table: Map<Vec<u8>, Set<i32>>, a: Vec<Vec<u8>>) -> Reply {
     let out: Vec<Reply> = []
     for i in 2..a.len() {
-        let n: u64 = 0
-        if table.get_view(a[i]) is .Some(s) { n = s.len() }
+        let n = if table.get_view(a[i]) is .Some(s) { s.len() } else { 0 }
         out.push(.Bulk(a[i].clone()))
         out.push(.Int(n.to_i64()))
     }
