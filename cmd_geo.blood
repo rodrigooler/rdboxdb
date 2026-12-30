@@ -4,8 +4,9 @@ namespace rdbx
 const LON_MAX: f64 = 180.0
 const LAT_MAX: f64 = 85.05112878
 const EARTH: f64 = 6372797.560856
-const CELLS: f64 = 67108864.0
+const CELLS: f64 = 67_108_864.0
 
+@derive(Copy)
 struct Point { lon: f64, lat: f64 }
 
 struct Hit { member: Vec<u8>, dist: f64, score: f64, at: Point }
@@ -40,7 +41,7 @@ fn squash(x: u64) -> u64 {
 }
 
 fn cell(x: f64, lo: f64, hi: f64) -> u64 {
-    std.num.min(std.f64.floor((x - lo) / (hi - lo) * CELLS).to_u64(), 67108863)
+    std.num.min(std.f64.floor((x - lo) / (hi - lo) * CELLS).to_u64(), 67_108_863)
 }
 
 fn geo_encode(p: Point, lat_max: f64) -> u64 {
@@ -220,7 +221,7 @@ fn hits(mut db: Db, key: Vec<u8>, s: Search) -> Vec<Hit> fails { CmdError } {
     let found: Vec<Hit> = []
     let n = z_len(mut db, key)?
     if s.center is .Some(c) {
-        for it in z_slice(mut db, key, 0, n)? {
+        for it in move z_slice(mut db, key, 0, n)? {
             let p = decode(it.score)
             let d = distance(c, p)
             let inside = if s.by_box {
@@ -228,7 +229,7 @@ fn hits(mut db: Db, key: Vec<u8>, s: Search) -> Vec<Hit> fails { CmdError } {
             } else {
                 d <= s.radius * s.unit
             }
-            if inside { found.push(Hit { member: it.member.clone(), dist: d, score: it.score, at: p }) }
+            if inside { found.push(Hit { member: move it.member, dist: d, score: it.score, at: p }) }
             if s.any && found.len() == s.count { break }
         }
     }
@@ -241,7 +242,7 @@ fn hits(mut db: Db, key: Vec<u8>, s: Search) -> Vec<Hit> fails { CmdError } {
             if dx < dy { .Less } else if dx > dy { .Greater } else { .Equal }
         }
     }
-    if s.count > 0 && found.len() > s.count { found = found.slice(0, s.count) }
+    if s.count > 0 { found.truncate(s.count) }
     found
 }
 
@@ -249,23 +250,19 @@ fn answer(mut db: Db, key: Vec<u8>, s: Search, dest: Option<Vec<u8>>) -> Reply f
     let found = hits(mut db, key, s)?
     if dest is .Some(to) {
         let items: Vec<ZItem> = []
-        for h in found {
+        for h in move found {
             let score = if s.store_dist { h.dist / s.unit } else { h.score }
-            items.push(ZItem { score, member: h.member.clone() })
+            items.push(ZItem { score, member: move h.member })
         }
-        return store_zset(mut db, to.clone(), items)
+        return store_zset(mut db, to, items)
     }
     let out: Vec<Reply> = []
-    for h in found {
-        if !(s.coord || s.dist || s.hash) {
-            out.push(.Bulk(h.member.clone()))
-            continue
-        }
-        let row: Vec<Reply> = [.Bulk(h.member.clone())]
+    for h in move found {
+        let row: Vec<Reply> = [.Bulk(move h.member)]
         if s.dist { row.push(four(h.dist / s.unit)) }
         if s.hash { row.push(.Int(std.f64.floor(h.score).to_i64())) }
         if s.coord { row.push(coords(h.at)) }
-        out.push(.Array(row))
+        if row.len() > 1 { out.push(.Array(row)) } else { out.append_move(row) }
     }
     .Array(out)
 }
@@ -276,7 +273,7 @@ fn blank() -> Search {
 
 pub fn geo_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     need(a, 2)?
-    let key = a[1].clone()
+    let key = a[1]
     match name {
         "GEOADD" => geo_add(mut db, a)?,
         "GEOPOS" => {
@@ -321,7 +318,7 @@ pub fn geo_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdE
         }
         "GEOSEARCHSTORE" => {
             need(a, 3)?
-            let from = a[2].clone()
+            let from = a[2]
             let s = blank()
             options(mut db, from, a, 3, mut s, name)?
             answer(mut db, from, s, .Some(key.clone()))?
@@ -334,8 +331,7 @@ pub fn geo_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdE
             s.radius = radius(a[4])?
             s.unit = unit_of(a[5])?
             options(mut db, key, a, 6, mut s, name)?
-            let dest = s.store.clone()
-            answer(mut db, key, s, dest)?
+            answer(mut db, key, s, s.store)?
         }
         "GEORADIUSBYMEMBER" | "GEORADIUSBYMEMBER_RO" => {
             need(a, 5)?
@@ -347,8 +343,7 @@ pub fn geo_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdE
             s.radius = radius(a[3])?
             s.unit = unit_of(a[4])?
             options(mut db, key, a, 5, mut s, name)?
-            let dest = s.store.clone()
-            answer(mut db, key, s, dest)?
+            answer(mut db, key, s, s.store)?
         }
         _ => fail missing(name),
     }

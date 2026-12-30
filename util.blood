@@ -59,9 +59,8 @@ pub fn death_time(opt: str, b: [u8], now: u64, name: str) -> u64 fails { CmdErro
 pub fn number(x: f64) -> str {
     if x == std.f64.INFINITY { return "inf" }
     if x == std.f64.NEG_INFINITY { return "-inf" }
-    if x != x { return "nan" }
-    let lim: f64 = 1.0e17
-    if x > 0.0 - lim && x < lim {
+    if std.f64.is_nan(x) { return "nan" }
+    if std.f64.abs(x) < 1.0e17 {
         let n = x.to_i64()
         if n.to_f64() == x { return "$n" }
     }
@@ -70,22 +69,18 @@ pub fn number(x: f64) -> str {
 
 /// `%.14g`, what Lua's `tostring` and `cjson` use.
 pub fn number14(x: f64) -> str {
-    if x != x || x == std.f64.INFINITY || x == std.f64.NEG_INFINITY || x == 0.0 { return number(x) }
-    let mag = if x < 0.0 { 0.0 - x } else { x }
-    let ten: f64 = 10.0
-    let low: f64 = 1.0e13
-    let high: f64 = 1.0e14
-    let scaled = loop (m: f64 = mag, scale: f64 = 1.0) {
-        if m < low { continue(m * ten, scale * ten) }
-        if m >= high { continue(m / ten, scale / ten) }
+    if !std.f64.is_finite(x) || x == 0.0 { return number(x) }
+    let scaled = loop (m: f64 = std.f64.abs(x), scale: f64 = 1.0) {
+        if m < 1.0e13 { continue(m * 10.0, scale * 10.0) }
+        if m >= 1.0e14 { continue(m / 10.0, scale / 10.0) }
         break (m, scale)
     }
-    let half: f64 = 0.5
-    let rounded = (scaled.0 + half).to_i64().to_f64() / scaled.1
-    number(if x < 0.0 { 0.0 - rounded } else { rounded })
+    number(std.f64.copysign((scaled.0 + 0.5).to_i64().to_f64() / scaled.1, x))
 }
 
 pub fn bulk(b: [u8]) -> Reply { .Bulk(b.to_vec()) }
+
+pub fn value_reply(move v: Option<Vec<u8>>) -> Reply { if move v is .Some(b) { .Bulk(move b) } else { .Nil } }
 
 /// A bulk string of our own.
 pub fn word(s: str) -> Reply { .Bulk(bytes(s)) }

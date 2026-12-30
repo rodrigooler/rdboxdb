@@ -84,14 +84,16 @@ fn quoted(s: [u8], start: u64, mut out: Vec<u8>) -> u64 fails { LuaError } {
             out.push(got.1.to_u8())
             continue(i + 1 + got.0)
         }
-        if c == 'n' || c == '\n' { out.push(10) }
-        else if c == 't' { out.push(9) }
-        else if c == 'r' { out.push(13) }
-        else if c == 'a' { out.push(7) }
-        else if c == 'b' { out.push(8) }
-        else if c == 'f' { out.push(12) }
-        else if c == 'v' { out.push(11) }
-        else { out.push(c) }
+        out.push(match c {
+            'n' => '\n',
+            't' => '\t',
+            'r' => '\r',
+            'a' => 7,
+            'b' => 8,
+            'f' => 12,
+            'v' => 11,
+            _ => c,
+        })
         continue(i + 2)
     }
 }

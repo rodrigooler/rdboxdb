@@ -140,7 +140,7 @@ fn min_id(a: Vec<Vec<u8>>, at: u64) -> (Id, u64) fails { CmdError } {
 
 fn x_add(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     need(a, 5)?
-    let key = a[1].clone()
+    let key = a[1]
     let max: Option<u64> = .None
     let min: Option<Id> = .None
     let create = true
@@ -215,8 +215,8 @@ fn x_read(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let half = rest / 2
     let out: Vec<Reply> = []
     for k in 0..half {
-        let key = a[first + k].clone()
-        let spec = a[first + half + k].clone()
+        let key = a[first + k]
+        let spec = a[first + half + k]
         let _ = db.expect(key, .Stream)?
         if spec.len() == 1 && spec[0] == '$' { continue }
         let since = parse_id(spec, 0)?
@@ -228,7 +228,7 @@ fn x_read(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
             }
         }
         if found.len() > 0 {
-            out.push(.Bulk(key.clone()))
+            out.push(bulk(key))
             out.push(.Array(move found))
         }
     }
@@ -256,7 +256,7 @@ pub fn pin_stream_ids(mut db: Db, mut a: Vec<Vec<u8>>) {
 
 pub fn stream_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     need(a, 2)?
-    let key = a[1].clone()
+    let key = a[1]
     match name {
         "XADD" => x_add(mut db, a)?,
         "XREAD" => x_read(mut db, a)?,

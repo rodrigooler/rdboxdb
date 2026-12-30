@@ -96,7 +96,7 @@ fn subscribe(mut c: Conn, mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply {
                 .Shard => c.shards.remove(n),
             }
         }
-        out.push(subscription(kind, .Bulk(n.clone()), c.joined(topic)))
+        out.push(subscription(kind, bulk(n), c.joined(topic)))
     }
     if names.len() == 0 { out.push(subscription(kind, .Nil, c.joined(topic))) }
     .Many(out)
@@ -179,7 +179,7 @@ fn client_line(c: Conn) -> str {
 fn client_own(mut c: Conn, a: Vec<Vec<u8>>) -> Option<Reply> {
     let sub = upper(a[1])
     if sub == "ID" && a.len() == 2 { return .Some(.Int(c.id.to_i64())) }
-    if sub == "GETNAME" && a.len() == 2 { return .Some(if c.name.len() == 0 { .Nil } else { .Bulk(c.name.clone()) }) }
+    if sub == "GETNAME" && a.len() == 2 { return .Some(if c.name.len() == 0 { .Nil } else { bulk(c.name) }) }
     if sub == "SETNAME" && a.len() == 3 {
         if !client_name_ok(a[2]) { return .Some(.Error("ERR Client names cannot contain spaces, newlines or special characters.")) }
         c.name = a[2].clone()
@@ -197,7 +197,7 @@ fn client_own(mut c: Conn, a: Vec<Vec<u8>>) -> Option<Reply> {
 fn hello(mut c: Conn, db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let proto = c.proto
     if a.len() > 1 {
-        let want = try { std.num.parse_i64(text(a[1]))? } catch { _ => fail CmdError { msg: "ERR Protocol version is not an integer or out of range" } }
+        let want = try { std.num.parse_i64(text(a[1]))? } catch { std.Malformed { .. } | std.Overflow { .. } => fail CmdError { msg: "ERR Protocol version is not an integer or out of range" } }
         if want != 2 && want != 3 { fail CmdError { msg: "NOPROTO unsupported protocol version" } }
         proto = if want == 2 { 2 } else { 3 }
     }

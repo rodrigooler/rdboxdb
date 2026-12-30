@@ -26,23 +26,18 @@ pub fn mpop_args(a: Vec<Vec<u8>>, at: u64, left: str, right: str) -> MPop fails 
 fn pop_first(mut db: Db, a: Vec<Vec<u8>>, m: MPop) -> Option<Reply> fails { CmdError } {
     for k in m.first..m.first + m.keys {
         if !db.expect(a[k], .List)? { continue }
-        let out: Vec<Reply> = []
-        loop (n: i64 = 0) {
-            if n >= m.count { break }
-            if list_pop(mut db, a[k], m.end == "LEFT")? is .Some(v) { out.push(.Bulk(v.clone())) } else { break }
-            continue(n + 1)
-        }
-        return Option<Reply>.Some(.Array([.Bulk(a[k].clone()), .Array(out)]))
+        let taken = list_pops(mut db, a[k], end_of(bytes(m.end))?, m.count)?
+        return Option<Reply>.Some(.Array([bulk(a[k]), .Array(taken)]))
     }
     .None
 }
 
-fn push_existing(mut db: Db, a: Vec<Vec<u8>>, left: bool) -> Reply fails { CmdError } {
+fn push_existing(mut db: Db, a: Vec<Vec<u8>>, end: End) -> Reply fails { CmdError } {
     if !db.expect(a[1], .List)? { return .Int(0) }
     let i = db.open(a[1], .List)?
     let all = db.lists.values_view_mut()
-    for k in 2..a.len() {
-        if left { all[i].push_front(a[k]) } else { all[i].push_back(a[k]) }
+    for v in a.view_of()[2..] {
+        if end == .Left { all[i].push_front(v) } else { all[i].push_back(v) }
     }
     .Int(all[i].len().to_i64())
 }
@@ -51,19 +46,15 @@ fn insert(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let side = upper(a[2])
     if side != "BEFORE" && side != "AFTER" { fail syntax() }
     if !db.expect(a[1], .List)? { return .Int(0) }
-    let items = list_range(mut db, a[1], 0, 0 - 1)?
+    let items = list_range(mut db, a[1], 0, -1)?
     let at = loop (i: u64 = 0) {
-        if i >= items.len() { return .Int(0 - 1) }
+        if i >= items.len() { return .Int(-1) }
         if items[i] == a[3] { break if side == "BEFORE" { i } else { i + 1 } }
         continue(i + 1)
     }
-    let next: Vec<Vec<u8>> = []
-    for i in 0..=items.len() {
-        if i == at { next.push(a[4].clone()) }
-        if i < items.len() { next.push(items[i].clone()) }
-    }
-    list_fill(mut db, a[1], next)?
-    .Int((items.len() + 1).to_i64())
+    items.insert(at, a[4].clone()) catch { std.NotFound { .. } => assert(false) }
+    list_fill(mut db, a[1], items)?
+    .Int(items.len().to_i64())
 }
 
 /// `LPOS key element [RANK r] [COUNT n] [MAXLEN m]`.
@@ -109,13 +100,13 @@ fn position(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
             }
         }
     }
-    if many { .Array(found) } else if found.len() == 0 { .Nil } else { found[0].clone() }
+    if many { .Array(found) } else { found.try_pop() ?? .Nil }
 }
 
 pub fn list_extra_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     match name {
-        "LPUSHX" => push_existing(mut db, a, true)?,
-        "RPUSHX" => push_existing(mut db, a, false)?,
+        "LPUSHX" => push_existing(mut db, a, .Left)?,
+        "RPUSHX" => push_existing(mut db, a, .Right)?,
         "LINSERT" => insert(mut db, a)?,
         "LPOS" => position(mut db, a)?,
         "LMPOP" => {

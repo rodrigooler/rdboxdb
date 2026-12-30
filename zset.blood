@@ -32,7 +32,7 @@ pub fn ZSet.score(z: ZSet, member: [u8]) -> Option<f64> {
 
 /// The first of `n` positions that is not `before`.
 @inline(always)
-fn first_after(n: u64, before: |u64| -> bool) -> u64 {
+fn first_after(n: u64, before: u64 -> bool) -> u64 {
     let low: u64 = 0
     let high = n
     while low < high {
@@ -54,15 +54,7 @@ fn z_spot(z: ZSet, score: f64, member: [u8]) -> Spot {
 }
 
 /// Where entry `i` is.
-fn z_find(z: ZSet, i: u64) -> Spot {
-    let spot = z_spot(z, score_at(z, i), z.scores.key_view(i))
-    if spot.run < z.leaves.len() && z.leaves[spot.run].ents[spot.at].to_u64() == i { return spot }
-    // Only a NaN score, which has no place in the order, gets here.
-    for run in 0..z.leaves.len() {
-        for at in 0..z.leaves[run].ents.len() { if z.leaves[run].ents[at].to_u64() == i { return Spot { run, at } } }
-    }
-    spot
-}
+fn z_find(z: ZSet, i: u64) -> Spot { z_spot(z, score_at(z, i), z.scores.key_view(i)) }
 
 fn z_link(mut z: ZSet, i: u64, score: f64) {
     let spot = z_spot(z, score, z.scores.key_view(i))
@@ -80,7 +72,7 @@ fn z_link(mut z: ZSet, i: u64, score: f64) {
         let next = Leaf { scores: z.leaves[run].scores.view_of()[half..].to_vec(), ents: z.leaves[run].ents.view_of()[half..].to_vec() }
         z.leaves[run].scores.truncate(half)
         z.leaves[run].ents.truncate(half)
-        try { z.leaves.insert(run + 1, move next)? } catch { _ => {} }
+        try { z.leaves.insert(run + 1, move next)? } catch { std.NotFound { .. } => assert(false) }
         if at > half {
             run += 1
             at -= half
@@ -89,7 +81,7 @@ fn z_link(mut z: ZSet, i: u64, score: f64) {
     try {
         z.leaves[run].scores.insert_copy(at, score)?
         z.leaves[run].ents.insert_copy(at, i.to_u32())?
-    } catch { _ => {} }
+    } catch { std.NotFound { .. } => assert(false) }
 }
 
 fn z_unlink(mut z: ZSet, i: u64) {
@@ -105,11 +97,11 @@ fn z_unlink(mut z: ZSet, i: u64) {
             z.leaves[spot.run].scores.append_copy(next.scores)
             z.leaves[spot.run].ents.append_copy(next.ents)
         }
-    } catch { _ => {} }
+    } catch { std.NotFound { .. } => assert(false) }
 }
 
 pub fn ZSet.remove(mut z: ZSet, member: [u8]) -> bool {
-    let i = if z.scores.index_of_opt(member) is .Some(n) { n } else { return false }
+    let .Some(i) = z.scores.index_of_opt(member) else { return false }
     z_unlink(mut z, i)
     let last = z.scores.len() - 1
     if i != last {

@@ -146,12 +146,7 @@ fn read_string(mut r: Reader) -> Vec<u8> fails { LuaError } {
         }
         let e = peek(r)
         r.at += 1
-        if e == 'b' { out.push(8) }
-        else if e == 'f' { out.push(12) }
-        else if e == 'n' { out.push(10) }
-        else if e == 'r' { out.push(13) }
-        else if e == 't' { out.push(9) }
-        else if e == 'u' {
+        if e == 'u' {
             let cp = hex4(mut r)?
             if cp >= 0xd800 && cp < 0xe000 {
                 if cp >= 0xdc00 || !word(mut r, "\\u") { fail bad() }
@@ -160,7 +155,16 @@ fn read_string(mut r: Reader) -> Vec<u8> fails { LuaError } {
                 cp = 0x10000 + (cp - 0xd800) * 1024 + (low - 0xdc00)
             }
             let _ = out.push_scalar(cp.to_u32())
-        } else { out.push(e) }
+            continue
+        }
+        out.push(match e {
+            'b' => 8,
+            'f' => 12,
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            _ => e,
+        })
     }
     out
 }

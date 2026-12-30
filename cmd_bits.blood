@@ -26,15 +26,15 @@ fn set_bit(mut s: Vec<u8>, at: u64, v: u8) {
     if v == 1 { s[at / 8] = s[at / 8] | mask } else { s[at / 8] = s[at / 8] & (255 - mask) }
 }
 
-fn offset(b: Vec<u8>) -> u64 fails { CmdError } {
+fn offset(b: [u8]) -> u64 fails { CmdError } {
     let bad = CmdError { msg: "ERR bit offset is not an integer or out of range" }
-    let n = try { std.num.parse_u64(text(b))? } catch { _ => fail bad }
+    let n = try { std.num.parse_u64(text(b))? } catch { std.Malformed { .. } | std.Overflow { .. } => fail bad }
     if n >= MAX_STRING * 8 { fail bad }
     n
 }
 
 fn overwrite(mut s: Vec<u8>, at: u64, value: Vec<u8>) {
-    for i in 0..value.len() { s[at + i] = value[i] }
+    s.copy_from_slice(at, value, 0, value.len())
 }
 
 fn count_bits(s: Vec<u8>, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
@@ -48,7 +48,7 @@ fn count_bits(s: Vec<u8>, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         let start = int(a[2])?
         let stop = int(a[3])?
         if start < 0 && stop < 0 && start > stop { return .Int(0) }
-        span = slice_bounds(start, std.num.max(stop, 0 - total.to_i64()), total)
+        span = slice_bounds(start, std.num.max(stop, -total.to_i64()), total)
     }
     let n: i64 = 0
     for i in span.0 * unit..span.1 * unit { n += bit_at(s, i).to_i64() }
@@ -64,15 +64,15 @@ fn find_bit(s: Vec<u8>, exists: bool, a: Vec<Vec<u8>>) -> Reply fails { CmdError
     let unit: u64 = if bits { 1 } else { 8 }
     let total = s.len() * 8 / unit
     let start: i64 = if a.len() > 3 { int(a[3])? } else { 0 }
-    let stop: i64 = if a.len() > 4 { int(a[4])? } else { 0 - 1 }
-    if !exists { return .Int(if want == 1 { 0 - 1 } else { 0 }) }
+    let stop: i64 = if a.len() > 4 { int(a[4])? } else { -1 }
+    if !exists { return .Int(if want == 1 { -1 } else { 0 }) }
     let span = slice_bounds(start, stop, total)
     for i in span.0 * unit..span.1 * unit {
         if bit_at(s, i).to_i64() == want { return .Int(i.to_i64()) }
     }
     // A clear bit past the end only counts when no end was asked for.
     if want == 0 && a.len() < 5 && span.1 > span.0 { return .Int((s.len() * 8).to_i64()) }
-    .Int(0 - 1)
+    .Int(-1)
 }
 
 fn bitop(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
@@ -119,14 +119,15 @@ fn bitop(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     .Int(len.to_i64())
 }
 
+@derive(Copy)
 struct Field { signed: bool, width: u64 }
 
 fn field_type(b: Vec<u8>) -> Field fails { CmdError } {
     let bad = CmdError { msg: "ERR Invalid bitfield type. Use something like i16 u8. Note that u64 is not supported but i64 is." }
     if b.len() < 2 { fail bad }
-    let signed = b[0] == 105
-    if !signed && b[0] != 117 { fail bad }
-    let width = try { std.num.parse_u64(text(b.view_of()[1..]))? } catch { _ => fail bad }
+    let signed = b[0] == 'i'
+    if !signed && b[0] != 'u' { fail bad }
+    let width = try { std.num.parse_u64(text(b.view_of()[1..]))? } catch { std.Malformed { .. } | std.Overflow { .. } => fail bad }
     if width < 1 || width > 64 || (!signed && width > 63) { fail bad }
     Field { signed, width }
 }
@@ -150,18 +151,18 @@ fn write_field(mut s: Vec<u8>, at: u64, f: Field, v: i64) {
 @overflow(wrap)
 fn bounded(value: i64, by: i64, f: Field, mode: str) -> Option<i64> {
     let max: i64 = if !f.signed { ((1 << f.width.to_i64()) - 1) } else if f.width == 64 { std.i64.MAX } else { (1 << (f.width.to_i64() - 1)) - 1 }
-    let min: i64 = if !f.signed { 0 } else { 0 - max - 1 }
+    let min: i64 = if !f.signed { 0 } else { -max - 1 }
     // A negative value written to an unsigned field is a huge unsigned one.
     let negative = !f.signed && value < 0
     let up = negative || value > max || (by > 0 && value > max - by)
     let down = !negative && (value < min || (by < 0 && value < min - by))
     let sum = value + by
-    if !up && !down { return Option<i64>.Some(sum) }
-    if mode == "SAT" { return Option<i64>.Some(if up { max } else { min }) }
+    if !up && !down { return .Some(sum) }
+    if mode == "SAT" { return .Some(if up { max } else { min }) }
     if mode == "FAIL" { return .None }
-    if f.width == 64 { return Option<i64>.Some(sum) }
+    if f.width == 64 { return .Some(sum) }
     let low = sum & ((1 << f.width.to_i64()) - 1)
-    Option<i64>.Some(if f.signed && low > max { low - (1 << f.width.to_i64()) } else { low })
+    .Some(if f.signed && low > max { low - (1 << f.width.to_i64()) } else { low })
 }
 
 fn bitfield(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
@@ -181,8 +182,8 @@ fn bitfield(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } 
         if i + need_args >= a.len() { fail syntax() }
         if name == "BITFIELD_RO" && op != "GET" { fail CmdError { msg: "ERR BITFIELD_RO only supports the GET subcommand" } }
         let f = field_type(a[i + 1])?
-        let spec = a[i + 2].clone()
-        let at = if spec.len() > 0 && spec[0] == 35 { offset(spec.view_of()[1..].to_vec())? * f.width } else { offset(spec)? }
+        let spec = a[i + 2]
+        let at = if spec.len() > 0 && spec[0] == '#' { offset(spec.view_of()[1..])? * f.width } else { offset(spec)? }
         if op == "GET" {
             out.push(.Int(read_field(string_of(mut db, a[1])?, at, f)))
         } else {
@@ -204,6 +205,7 @@ fn bitfield(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } 
     .Array(out)
 }
 
+@derive(Copy)
 struct Run { a: u64, b: u64, len: u64 }
 
 fn lcs(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
@@ -249,7 +251,7 @@ fn lcs(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
                 cur.b = j - 1
                 cur.len += 1
             } else {
-                if open { runs.push(Run { a: cur.a, b: cur.b, len: cur.len }) }
+                if open { runs.push(cur) }
                 cur = Run { a: i - 1, b: j - 1, len: 1 }
                 open = true
             }
@@ -258,17 +260,16 @@ fn lcs(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         if t[(i - 1) * w + j] > t[i * w + j - 1] { continue(i - 1, j) }
         continue(i, j - 1)
     }
-    if open { runs.push(Run { a: cur.a, b: cur.b, len: cur.len }) }
+    if open { runs.push(cur) }
     if !want_idx {
-        let s: Vec<u8> = []
-        for i in 0..found.len() { s.push(found[found.len() - 1 - i]) }
-        return .Bulk(s)
+        found.reverse()
+        return .Bulk(found)
     }
     let matches: Vec<Reply> = []
     for r in runs {
         if r.len.to_i64() < min { continue }
         let one: Vec<Reply> = []
-        for from in pair_of(r.a, r.b) {
+        for from in [r.a, r.b] {
             one.push(.Array([.Int(from.to_i64()), .Int((from + r.len - 1).to_i64())]))
         }
         if with_len { one.push(.Int(r.len.to_i64())) }
@@ -277,22 +278,17 @@ fn lcs(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     .Map([word("matches"), .Array(matches), word("len"), .Int(total.to_i64())])
 }
 
-fn pair_of(a: u64, b: u64) -> Vec<u64> {
-    [a, b]
-}
-
 /// Bitmaps and the string commands that work on byte ranges.
 pub fn bits_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     match name {
         "SETBIT" => {
             let at = offset(a[2])?
-            let v = try { int(a[3])? } catch { _ => 2 }
-            if v != 0 && v != 1 { fail CmdError { msg: "ERR bit is not an integer or out of range" } }
+            if a[3] != ['0'] && a[3] != ['1'] { fail CmdError { msg: "ERR bit is not an integer or out of range" } }
             let slot = string_slot(mut db, a[1])?
             db.strs.grow_value(slot, at / 8 + 1)
             let span = db.strs.value_span(slot)
             let old = bit_at(db.strs.data.view_of()[span.0..span.1], at)
-            set_bit(mut db.strs.data, span.0 * 8 + at, v.to_u8())
+            set_bit(mut db.strs.data, span.0 * 8 + at, a[3][0] - '0')
             .Int(old.to_i64())
         }
         "GETBIT" => {
@@ -311,7 +307,7 @@ pub fn bits_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             let stop = int(a[3])?
             let s = string_of(mut db, a[1])?
             if start < 0 && stop < 0 && start > stop { return .Bulk([]) }
-            let span = slice_bounds(start, std.num.max(stop, 0 - s.len().to_i64()), s.len())
+            let span = slice_bounds(start, std.num.max(stop, -s.len().to_i64()), s.len())
             .Bulk(s.view_of()[span.0..span.1].to_vec())
         }
         "SETRANGE" => {

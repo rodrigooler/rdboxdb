@@ -15,7 +15,7 @@ fn line_end(b: [u8], at: u64) -> Option<u64> {
 }
 
 fn length(b: [u8], limit: u64) -> u64 fails { Protocol } {
-    let n = try { std.num.parse_u64(text(b))? } catch { _ => fail Protocol { msg: "ERR Protocol error: invalid length" } }
+    let n = try { std.num.parse_u64(text(b))? } catch { std.Malformed { .. } | std.Overflow { .. } => fail Protocol { msg: "ERR Protocol error: invalid length" } }
     if n > limit { fail Protocol { msg: "ERR Protocol error: invalid length" } }
     n
 }
@@ -35,7 +35,7 @@ fn header(b: [u8], mut at: u64, limit: u64) -> Option<u64> fails { Protocol } {
             return .Some(n)
         }
         // Anything else is rare: a `+` sign, or a length to refuse once its line is complete.
-        let end = if line_end(b, i) is .Some(e) { e } else { return .None }
+        let .Some(end) = line_end(b, i) else { return .None }
         n = length(b[at..end], limit)?
         at = end + 2
         return .Some(n)
@@ -45,7 +45,7 @@ fn header(b: [u8], mut at: u64, limit: u64) -> Option<u64> fails { Protocol } {
 
 /// Sets argument `i`, in the buffer an earlier request left there.
 fn set_arg(mut args: Vec<Vec<u8>>, mut spare: Vec<Vec<u8>>, i: u64, b: [u8]) {
-    if i == args.len() { args.push(try { spare.pop()? } catch { _ => [] }) }
+    if i == args.len() { args.push(spare.try_pop() ?? []) }
     // One huge argument must not stay allocated for good.
     if args[i].cap() > KEEP_ARG { args[i] = [] }
     args[i].clear()
@@ -74,12 +74,12 @@ pub fn parse_request(b: [u8], from: u64, mut args: Vec<Vec<u8>>, mut spare: Vec<
         end + 1
     } else {
         let at = from + 1
-        let count = if header(b, mut at, MAX_ARGS)? is .Some(n) { n } else { return .None }
+        let .Some(count) = header(b, mut at, MAX_ARGS)? else { return .None }
         for i in 0..count {
             if at >= b.len() { return .None }
             if b[at] != '$' { fail Protocol { msg: "ERR Protocol error: expected '$$'" } }
             at += 1
-            let n = if header(b, mut at, MAX_BULK)? is .Some(n) { n } else { return .None }
+            let .Some(n) = header(b, mut at, MAX_BULK)? else { return .None }
             if at + n + 2 > b.len() { return .None }
             set_arg(mut args, mut spare, i, b[at..at + n])
             at += n + 2
@@ -88,8 +88,7 @@ pub fn parse_request(b: [u8], from: u64, mut args: Vec<Vec<u8>>, mut spare: Vec<
         at
     }
     while args.len() > used {
-        let extra = try { args.pop()? } catch { _ => [] }
-        if spare.len() < 16 { spare.push(move extra) }
+        if move args.try_pop() is .Some(extra) && spare.len() < 16 { spare.push(move extra) }
     }
     .Some(next)
 }

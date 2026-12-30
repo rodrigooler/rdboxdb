@@ -67,7 +67,7 @@ fn swap_databases(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
 
 fn is_integer(s: Vec<u8>) -> bool {
     if s.len() == 0 || s.len() > 20 { return false }
-    let n = try { std.num.parse_i64(text(s))? } catch { _ => return false }
+    let n = try { std.num.parse_i64_bytes(s)? } catch { std.Malformed { .. } | std.Overflow { .. } => return false }
     bytes("$n") == s
 }
 
@@ -118,15 +118,11 @@ fn object(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
 
 /// The value `pattern` names for `element`: `*` is replaced, `->field` reads a hash.
 fn pattern_value(mut db: Db, pattern: Vec<u8>, element: Vec<u8>) -> Option<Vec<u8>> {
-    if pattern.len() == 1 && pattern[0] == 35 { return Option<Vec<u8>>.Some(element.clone()) }
-    let star = loop (i: u64 = 0) {
-        if i >= pattern.len() { return .None }
-        if pattern[i] == 42 { break i }
-        continue(i + 1)
-    }
+    if pattern == ['#'] { return .Some(element.clone()) }
+    let .Some(star) = std.bytes.find_byte_opt(pattern, '*') else { return .None }
     let arrow = loop (i: u64 = star + 1) {
         if i + 2 >= pattern.len() { break pattern.len() }
-        if pattern[i] == 45 && pattern[i + 1] == 62 { break i }
+        if pattern[i] == '-' && pattern[i + 1] == '>' { break i }
         continue(i + 1)
     }
     let key = concat(concat(pattern.view_of()[0..star], element), pattern.view_of()[star + 1..arrow])
@@ -147,7 +143,7 @@ fn sort(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let desc = false
     let alpha = false
     let offset: i64 = 0
-    let count: i64 = 0 - 1
+    let count: i64 = -1
     let by: Option<Vec<u8>> = .None
     let gets: Vec<Vec<u8>> = []
     let store: Option<Vec<u8>> = .None
@@ -171,34 +167,30 @@ fn sort(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     if kind != .Missing && kind != .List && kind != .Set && kind != .ZSet { fail wrong_type() }
     let items: Vec<Vec<u8>> = []
     if kind == .List && db.lists.get_view(a[1]) is .Some(l) {
-        for v in l.all() { items.push(v.clone()) }
+        items = l.all()
     }
     if kind == .Set && db.sets.get_view(a[1]) is .Some(s) {
-        for m in s.keys_view() { items.push(m.clone()) }
+        items = s.keys_view()
     }
     if kind == .ZSet && db.zsets.get_view(a[1]) is .Some(z) {
-        for it in z.range(0, z.len()) { items.push(it.member.clone()) }
+        for it in move z.range(0, z.len()) { items.push(move it.member) }
     }
     // A `BY` without `*` keeps the stored order, except that stored sets get sorted.
     let sorting = true
-    if by is .Some(p) && !p.contains(42) { sorting = false }
+    if by is .Some(p) && !p.contains('*') { sorting = false }
     if !sorting && kind == .Set && store.is_some() {
         sorting = true
         alpha = true
         by = .None
     }
     let ranked: Vec<Ranked> = []
-    for e in items {
-        let weight: Vec<u8> = e.clone()
-        let present = true
-        if sorting && by is .Some(p) {
-            if pattern_value(mut db, p, e) is .Some(v) { weight = v.clone() } else { present = false }
-        }
+    for e in move items {
+        let weight: Option<Vec<u8>> = if sorting && by is .Some(p) { pattern_value(mut db, p, e) } else { .Some(e.clone()) }
         let score: f64 = 0.0
-        if sorting && !alpha && present {
-            score = try { float(weight)? } catch { _ => fail CmdError { msg: "ERR One or more scores can't be converted into double" } }
+        if sorting && !alpha && weight is .Some(w) {
+            score = try { float(w)? } catch { CmdError { .. } => fail CmdError { msg: "ERR One or more scores can't be converted into double" } }
         }
-        ranked.push(Ranked { score, text: if alpha && present { move weight } else { [] }, element: e.clone() })
+        ranked.push(Ranked { score, text: weight ?? [], element: move e })
     }
     if sorting {
         ranked.sort_by() { x, y =>
@@ -213,20 +205,15 @@ fn sort(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let stored = Rope.new()
     for k in from..to {
         let at = if desc { n - 1 - k } else { k }
-        let e = ranked[at.to_u64()].element.clone()
+        let e = ranked[at.to_u64()].element
         if gets.len() == 0 {
             stored.push_back(e)
-            out.push(.Bulk(e))
+            out.push(bulk(e))
         } else {
             for g in gets {
-                if pattern_value(mut db, g, e) is .Some(v) {
-                    stored.push_back(v)
-                    out.push(.Bulk(v.clone()))
-                } else {
-                    let none: Vec<u8> = []
-                    stored.push_back(none)
-                    out.push(.Nil)
-                }
+                let got = pattern_value(mut db, g, e)
+                stored.push_back(got ?? [])
+                out.push(value_reply(move got))
             }
         }
     }
@@ -255,7 +242,7 @@ pub fn generic_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { 
         }
         "RANDOMKEY" => {
             let keys = live_keys(mut db, bytes("*"))
-            if keys.len() == 0 { .Nil } else { .Bulk(keys[db.random() % keys.len()].clone()) }
+            any_of(mut db, keys)
         }
         "TOUCH" => {
             let n: i64 = 0
@@ -264,11 +251,11 @@ pub fn generic_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { 
         }
         "EXPIRETIME" | "PEXPIRETIME" => {
             if db.kind(a[1]) == .Missing {
-                .Int(0 - 2)
+                .Int(-2)
             } else if db.expires.lookup(a[1]) is .Some(at) {
                 .Int((if name == "EXPIRETIME" { (at + 500) / 1000 } else { at }).to_i64())
             } else {
-                .Int(0 - 1)
+                .Int(-1)
             }
         }
         "OBJECT" => object(mut db, a)?,

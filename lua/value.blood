@@ -40,6 +40,7 @@ pub struct Registered {
     callback: V
 }
 
+@derive(Copy)
 struct Closure { proto: u64, scope: u64 }
 
 struct Scope {
@@ -197,18 +198,14 @@ fn table_set(mut t: Table, key: V, move val: V) {
     if array_index(key) is .Some(i) {
         if i < t.arr.len() {
             t.arr[i] = move val
-            loop {
-                if t.arr.len() == 0 || !(t.arr[t.arr.len() - 1] is .Nil) { break }
-                t.arr.truncate(t.arr.len() - 1)
-            }
+            while t.arr.len() > 0 && t.arr[t.arr.len() - 1] is .Nil { t.arr.truncate(t.arr.len() - 1) }
             return
         }
         if i == t.arr.len() && !(val is .Nil) {
             t.arr.push(move val)
             loop {
-                let next: V = .Num((t.arr.len() + 1).to_f64())
-                let k = key_of(next)
-                if t.map.remove(k) is .Some(p) && !(p.val is .Nil) { t.arr.push(p.val.clone()) } else { break }
+                let next = key_of(.Num((t.arr.len() + 1).to_f64()))
+                if move t.map.remove(next) is .Some(p) && !(p.val is .Nil) { t.arr.push(move p.val) } else { break }
             }
             return
         }

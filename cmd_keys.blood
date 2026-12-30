@@ -19,10 +19,9 @@ fn type_name(k: Kind) -> str {
 }
 
 pub fn live_keys(mut db: Db, pattern: [u8]) -> Vec<Vec<u8>> {
-    let all = db.all_keys()
     let out: Vec<Vec<u8>> = []
-    for k in all {
-        if db.kind(k) != .Missing && glob(pattern, k) { out.push(k.clone()) }
+    for k in move db.all_keys() {
+        if db.kind(k) != .Missing && glob(pattern, k) { out.push(move k) }
     }
     out
 }
@@ -39,8 +38,7 @@ fn expire_at(mut db: Db, key: Vec<u8>, at: i64, flag: str) -> Reply fails { CmdE
     if at <= db.now_ms.to_i64() {
         let _ = db.remove_key(key)
     } else {
-        let _ = db.expires.remove(key)
-        db.expires.insert(key.clone(), at.to_u64())
+        let _ = db.expires.put(key.clone(), at.to_u64())
         db.touch(key)
         db.dirty = true
     }
@@ -77,12 +75,12 @@ pub fn keys_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
         "TTL" | "PTTL" => {
             need(a, 2)?
             if db.kind(a[1]) == .Missing {
-                .Int(0 - 2)
+                .Int(-2)
             } else if db.expires.lookup(a[1]) is .Some(at) {
                 let left = (at - db.now_ms).to_i64()
                 .Int(if name == "TTL" { (left + 500) / 1000 } else { left })
             } else {
-                .Int(0 - 1)
+                .Int(-1)
             }
         }
         "PERSIST" => {
@@ -100,8 +98,8 @@ pub fn keys_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             // Everything in one page: the cursor returned is always 0.
             let opts = scan_options(a, 1)?
             let out: Vec<Reply> = []
-            for k in live_keys(mut db, opts.pattern) {
-                if opts.kind == "" || type_name(db.kind(k)) == opts.kind { out.push(.Bulk(k.clone())) }
+            for k in move live_keys(mut db, opts.pattern) {
+                if opts.kind == "" || type_name(db.kind(k)) == opts.kind { out.push(.Bulk(move k)) }
             }
             scan_page(move out)
         }
@@ -130,7 +128,7 @@ pub fn keys_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             rename(mut db, a[1], a[2])?
             ok()
         }
-        _ => fail CmdError { msg: "ERR unknown command '$name' (not implemented by rdboxdb)" },
+        _ => fail missing(name),
     }
 }
 

@@ -8,9 +8,7 @@ fn start(mut db: rdbx.Db, read_only: bool) -> Vm {
 }
 
 fn strings(mut vm: Vm, items: Vec<Vec<u8>>) -> V {
-    let values: Vec<V> = []
-    for it in items { values.push(.Str(it.clone())) }
-    .Table(vm.list(move values))
+    .Table(vm.list([.Str(it.clone()) for it in items]))
 }
 
 /// Runs one `EVAL`; writes made before an error stay, as in Redis.
@@ -60,9 +58,7 @@ pub fn load(source: Vec<u8>) -> Vec<rdbx.FunctionInfo> fails { rdbx.CmdError } {
             fail rdbx.CmdError { msg: "ERR Error registering functions: ERR $msg" }
         }
     }
-    let out: Vec<rdbx.FunctionInfo> = []
-    for r in vm.registered { out.push(r.info.clone()) }
-    out
+    [r.info.clone() for r in vm.registered]
 }
 
 /// `FCALL`: loads the library again and calls `name` with the keys and arguments.

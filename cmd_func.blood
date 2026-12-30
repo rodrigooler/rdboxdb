@@ -23,7 +23,7 @@ fn library_name(line: str) -> str fails { CmdError } {
 fn load_library(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let replace = a.len() == 4 && upper(a[2]) == "REPLACE"
     if a.len() != 3 && !replace { fail CmdError { msg: "ERR Unknown option given: ${text(a[2])}" } }
-    let source = a[a.len() - 1].clone()
+    let source = a[a.len() - 1]
     if source.len() < 2 || source[0] != '#' || source[1] != '!' { fail CmdError { msg: "ERR Missing library metadata" } }
     let end = std.bytes.find(source, 0, source.len(), "\n")
     let name = library_name(text(source.view_of()[2..end]))?
@@ -36,7 +36,7 @@ fn load_library(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
             fail CmdError { msg: "ERR Function ${f.name} already exists" }
         }
     }
-    db.libraries.insert(name.clone(), Library { source, functions })
+    db.libraries.insert(name.clone(), Library { source: source.clone(), functions })
     word(name)
 }
 
@@ -76,7 +76,7 @@ fn list_libraries(db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
                 ]))
             }
             let entry: Vec<Reply> = [word("library_name"), word(name), word("engine"), word("LUA"), word("functions"), .Array(functions)]
-            if with_code { entry.append_move([word("library_code"), .Bulk(l.source.clone())]) }
+            if with_code { entry.append_move([word("library_code"), bulk(l.source)]) }
             out.push(.Map(entry))
         }
     }

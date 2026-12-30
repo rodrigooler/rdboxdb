@@ -19,24 +19,14 @@ fn has_field(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> bool fails { CmdError 
     db.expect(key, .Hash)? && db.hashes.get_view(key) is .Some(h) && h.contains(field)
 }
 
-fn field_value(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> Reply fails { CmdError } {
-    if db.expect(key, .Hash)? && db.hashes.get_view(key) is .Some(h) && h.get_cloned(field) is .Some(v) { return .Bulk(v.clone()) }
-    .Nil
-}
-
 fn deadline(mut db: Db, key: Vec<u8>, field: Vec<u8>) -> Option<u64> {
     if db.hexp.get_view(key) is .Some(t) { t.lookup(field) } else { .None }
 }
 
-fn put_time(mut t: Map<Vec<u8>, u64>, field: Vec<u8>, at: u64) {
-    let _ = t.remove(field)
-    t.insert(field.clone(), at)
-}
-
 pub fn set_deadline(mut db: Db, key: Vec<u8>, field: Vec<u8>, at: u64) {
-    let i = db.hexp.ensure(key.clone(), Map.new())
-    let all = db.hexp.values_view_mut()
-    put_time(mut all[i], field, at)
+    let times = db.hexp.take_or(key, Map.new())
+    times.insert(field.clone(), at)
+    db.hexp.insert(key.clone(), move times)
     db.touch(key)
     db.dirty = true
 }
@@ -84,7 +74,7 @@ fn expire_fields(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdErr
     let out: Vec<Reply> = []
     for i in got.0..got.0 + got.1 {
         if !has_field(mut db, a[1], a[i])? {
-            out.push(.Int(0 - 2))
+            out.push(.Int(-2))
             continue
         }
         let old = deadline(mut db, a[1], a[i])
@@ -108,7 +98,7 @@ fn field_times(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError
     let out: Vec<Reply> = []
     for i in got.0..got.0 + got.1 {
         if !has_field(mut db, a[1], a[i])? {
-            out.push(.Int(0 - 2))
+            out.push(.Int(-2))
             continue
         }
         if deadline(mut db, a[1], a[i]) is .Some(at) {
@@ -123,7 +113,7 @@ fn field_times(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError
                 out.push(.Int(v.to_i64()))
             }
         } else {
-            out.push(.Int(0 - 1))
+            out.push(.Int(-1))
         }
     }
     .Array(out)
@@ -138,7 +128,7 @@ fn get_and(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let _ = db.expect(a[1], .Hash)?
     let out: Vec<Reply> = []
     for i in got.0..got.0 + got.1 {
-        out.push(field_value(mut db, a[1], a[i])?)
+        out.push(value_reply(hash_field(mut db, a[1], a[i])?))
         if !has_field(mut db, a[1], a[i])? { continue }
         if name == "HGETDEL" || (timed && at <= db.now_ms) {
             let _ = delete_field(mut db, a[1], a[i])?
@@ -149,12 +139,6 @@ fn get_and(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         }
     }
     .Array(out)
-}
-
-fn store_field(mut db: Db, key: Vec<u8>, field: Vec<u8>, value: Vec<u8>) fails { CmdError } {
-    let i = db.open(key, .Hash)?
-    let all = db.hashes.values_view_mut()
-    let _ = hash_put(mut all[i], field, value)
 }
 
 fn set_fields(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
@@ -184,8 +168,8 @@ fn set_fields(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         if (fnx && exists) || (fxx && !exists) { return .Int(0) }
     }
     for k in 0..got.1 {
-        let field = a[got.0 + 2 * k].clone()
-        store_field(mut db, a[1], field, a[got.0 + 2 * k + 1])?
+        let field = a[got.0 + 2 * k]
+        let _ = hash_store(mut db, a[1], field, a[got.0 + 2 * k + 1])?
         if timed && at <= db.now_ms {
             let _ = delete_field(mut db, a[1], field)?
         } else if timed {
@@ -205,16 +189,20 @@ fn random_fields(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let names: Vec<Vec<u8>> = []
     let vals: Vec<Vec<u8>> = []
     if db.expect(a[1], .Hash)? && db.hashes.get_view(a[1]) is .Some(h) {
-        for n in h.keys_view() { names.push(n.clone()) }
-        for v in h.values_view() { vals.push(v.clone()) }
+        names = h.keys_view()
+        vals = h.values_view()
     }
-    if !many { return if names.len() == 0 { .Nil } else { .Bulk(names[db.random() % names.len()].clone()) } }
+    if !many { return any_of(mut db, names) }
     let out: Vec<Reply> = []
     for i in picks(mut db, names.len(), count)? {
-        out.push(.Bulk(names[i].clone()))
-        if values { out.push(.Bulk(vals[i].clone())) }
+        out.push(bulk(names[i]))
+        if values { out.push(bulk(vals[i])) }
     }
     if values { .Pairs(out) } else { .Array(out) }
+}
+
+fn any_of(mut db: Db, items: Vec<Vec<u8>>) -> Reply {
+    if items.len() == 0 { .Nil } else { bulk(items[db.random() % items.len()]) }
 }
 
 /// The indexes `*RANDMEMBER count` returns: distinct when positive, repeating when negative.
@@ -222,7 +210,7 @@ pub fn picks(mut db: Db, n: u64, count: i64) -> Vec<u64> fails { CmdError } {
     let out: Vec<u64> = []
     if n == 0 { return out }
     if count < 0 {
-        if count < 0 - 1_000_000 { fail CmdError { msg: "ERR value is out of range" } }
+        if count < -1_000_000 { fail CmdError { msg: "ERR value is out of range" } }
         for _ in 0..count.unsigned_abs() { out.push(db.random() % n) }
         return out
     }
@@ -231,9 +219,7 @@ pub fn picks(mut db: Db, n: u64, count: i64) -> Vec<u64> fails { CmdError } {
     if take < n {
         for i in 0..take {
             let j = i + db.random() % (n - i)
-            let held = out[i]
-            out[i] = out[j]
-            out[j] = held
+            out.swap(i, j)
         }
         out.truncate(take)
     }

@@ -8,7 +8,7 @@ fn use_lean_malloc() needs { std.os.Libc, std.sys.Env, std.sys.ProcSys, std.sys.
     try {
         let path = std.os.self_path()?
         let argv: Vec<str> = [path.clone()]
-        for a in std.os.args() { argv.push(a.clone()) }
+        argv.append_move(std.os.args())
         let env = std.sys.EnvMap.from(std.sys.Env.vars())?
         std.sys.exec_replace(path, argv, env.set(name, "1")?)?
     } catch { std.os.Errno { .. } | std.Malformed { .. } => std.sys.Stdio.eprintln("rdboxdb: serving with the default malloc") }
@@ -27,7 +27,7 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.En
     loop (i: u64 = 1) {
         if i >= args.len() { break }
         if args[i] == "--port" {
-            let parsed = try { std.num.parse_u64(args[i + 1])? } catch { std.Malformed { .. } => 65536, std.Overflow { .. } => 65536 }
+            let parsed = try { std.num.parse_u64(args[i + 1])? } catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
             if parsed == 0 || parsed > 65535 {
                 std.sys.Stdio.eprintln(usage)
                 return 2

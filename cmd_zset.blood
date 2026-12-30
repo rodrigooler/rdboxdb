@@ -28,7 +28,7 @@ fn z_write(mut db: Db, key: Vec<u8>, member: Vec<u8>, score: f64) fails { CmdErr
     all[i].put(member, score)
 }
 
-fn z_delete(mut db: Db, key: Vec<u8>, members: Vec<Vec<u8>>) -> i64 fails { CmdError } {
+fn z_delete(mut db: Db, key: Vec<u8>, members: [Vec<u8>]) -> i64 fails { CmdError } {
     let n: i64 = 0
     if db.expect(key, .ZSet)? {
         let i = db.open(key, .ZSet)?
@@ -39,6 +39,7 @@ fn z_delete(mut db: Db, key: Vec<u8>, members: Vec<Vec<u8>>) -> i64 fails { CmdE
     n
 }
 
+@derive(Copy)
 struct Bound { value: f64, open: bool }
 
 fn bound(b: [u8]) -> Bound fails { CmdError } {
@@ -60,16 +61,10 @@ fn z_between(mut db: Db, key: Vec<u8>, lo: Bound, hi: Bound) -> (u64, u64) fails
     }
 }
 
-fn reversed(items: Vec<ZItem>) -> Vec<ZItem> {
-    let out: Vec<ZItem> = []
-    for i in 0..items.len() { out.push(items[items.len() - 1 - i].clone()) }
-    out
-}
-
-fn z_reply(items: Vec<ZItem>, scores: bool) -> Reply {
+fn z_reply(move items: Vec<ZItem>, scores: bool) -> Reply {
     let out: Vec<Reply> = []
-    for it in items {
-        out.push(.Bulk(it.member.clone()))
+    for it in move items {
+        out.push(.Bulk(move it.member))
         if scores { out.push(.Double(it.score)) }
     }
     if scores { .Pairs(out) } else { .Array(out) }
@@ -80,12 +75,12 @@ struct Selected { items: Vec<ZItem>, scores: bool }
 /// Where a `-`, `+`, `[m` or `(m` bound cuts a same-score set: how many members come before it.
 fn lex_cut(items: Vec<ZItem>, b: Vec<u8>, upper_end: bool) -> u64 fails { CmdError } {
     let bad = CmdError { msg: "ERR min or max not valid string range item" }
-    if b.len() == 1 && b[0] == 45 { return 0 }
-    if b.len() == 1 && b[0] == 43 { return items.len() }
-    if b.len() == 0 || (b[0] != 91 && b[0] != 40) { fail bad }
+    if b.len() == 1 && b[0] == '-' { return 0 }
+    if b.len() == 1 && b[0] == '+' { return items.len() }
+    if b.len() == 0 || (b[0] != '[' && b[0] != '(') { fail bad }
     let member = b.view_of()[1..].to_vec()
     // An inclusive upper bound and an exclusive lower one both take `member` along.
-    let ties = (b[0] == 91) == upper_end
+    let ties = (b[0] == '[') == upper_end
     let n: u64 = 0
     for it in items {
         let o = it.member.cmp(member)
@@ -108,7 +103,7 @@ fn z_range(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Selected fails { CmdError 
     let by_lex = name == "ZRANGEBYLEX" || name == "ZREVRANGEBYLEX"
     let scores = false
     let offset: i64 = 0
-    let count: i64 = 0 - 1
+    let count: i64 = -1
     let limited = false
     loop (i: u64 = 4) {
         if i >= a.len() { break }
@@ -129,8 +124,8 @@ fn z_range(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Selected fails { CmdError 
     if by_lex && scores { fail CmdError { msg: "ERR syntax error, WITHSCORES not supported in combination with BYLEX" } }
     let span: (u64, u64) = (0, 0)
     if by_score || by_lex {
-        let low = a[if rev { 3 } else { 2 }].clone()
-        let high = a[if rev { 2 } else { 3 }].clone()
+        let low = a[if rev { 3 } else { 2 }]
+        let high = a[if rev { 2 } else { 3 }]
         let found = if by_lex {
             z_lex(mut db, a[1], low, high)?
         } else {
@@ -146,13 +141,13 @@ fn z_range(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Selected fails { CmdError 
         span = z_by_rank(mut db, a[1], int(a[2])?, int(a[3])?, rev)?
     }
     let items = z_slice(mut db, a[1], span.0, span.1)?
-    if rev { items = reversed(items) }
+    if rev { items.reverse() }
     Selected { items, scores }
 }
 
 fn z_add(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     need(a, 4)?
-    let key = a[1].clone()
+    let key = a[1]
     let nx = false
     let xx = false
     let gt = false
@@ -184,7 +179,7 @@ fn z_add(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let changed: i64 = 0
     let result: Option<f64> = .None
     for k in 0..wanted.len() {
-        let member = a[first + 2 * k + 1].clone()
+        let member = a[first + 2 * k + 1]
         let old = z_score(mut db, key, member)?
         let score = if incr { (old ?? 0.0) + wanted[k] } else { wanted[k] }
         if old.is_none() {
@@ -203,8 +198,7 @@ fn z_add(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
         }
     }
     if incr {
-        if result is .Some(s) { return .Double(s) }
-        return .Nil
+        return if result is .Some(s) { .Double(s) } else { .Nil }
     }
     .Int(if ch { added + changed } else { added })
 }
@@ -212,16 +206,15 @@ fn z_add(mut db: Db, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
 fn z_pop(mut db: Db, key: Vec<u8>, max: bool, want: i64) -> Vec<ZItem> fails { CmdError } {
     let n = z_len(mut db, key)?
     let take = if want < 0 { 0 } else { std.num.min(want.to_u64(), n) }
-    let taken = if max { reversed(z_slice(mut db, key, n - take, n)?) } else { z_slice(mut db, key, 0, take)? }
-    let members: Vec<Vec<u8>> = []
-    for it in taken { members.push(it.member.clone()) }
-    let _ = z_delete(mut db, key, members)?
+    let taken = if max { z_slice(mut db, key, n - take, n)? } else { z_slice(mut db, key, 0, take)? }
+    if max { taken.reverse() }
+    let _ = z_delete(mut db, key, [it.member.clone() for it in taken])?
     taken
 }
 
 pub fn zset_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     need(a, 2)?
-    let key = a[1].clone()
+    let key = a[1]
     match name {
         "ZADD" => z_add(mut db, a)?,
         "ZINCRBY" => {
@@ -236,11 +229,7 @@ pub fn zset_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
         }
         "ZMSCORE" => {
             need(a, 3)?
-            let out: Vec<Reply> = []
-            for k in 2..a.len() {
-                if z_score(mut db, key, a[k])? is .Some(s) { out.push(.Double(s)) } else { out.push(.Nil) }
-            }
-            .Array(out)
+            .Array([if z_score(mut db, key, m)? is .Some(s) { .Double(s) } else { .Nil } for m in a.view_of()[2..]])
         }
         "ZCARD" => .Int(z_len(mut db, key)?.to_i64()),
         "ZCOUNT" => {
@@ -250,7 +239,7 @@ pub fn zset_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
         }
         "ZRANGE" | "ZREVRANGE" | "ZRANGEBYSCORE" | "ZREVRANGEBYSCORE" | "ZRANGEBYLEX" | "ZREVRANGEBYLEX" => {
             let got = z_range(mut db, name, a)?
-            z_reply(got.items, got.scores)
+            z_reply(move got.items, got.scores)
         }
         "ZRANK" | "ZREVRANK" => {
             need(a, 3)?
@@ -265,9 +254,7 @@ pub fn zset_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
         }
         "ZREM" => {
             need(a, 3)?
-            let members: Vec<Vec<u8>> = []
-            for k in 2..a.len() { members.push(a[k].clone()) }
-            .Int(z_delete(mut db, key, members)?)
+            .Int(z_delete(mut db, key, a.view_of()[2..])?)
         }
         "ZLEXCOUNT" => {
             let got = z_lex(mut db, key, a[2], a[3])?
@@ -282,22 +269,23 @@ pub fn zset_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
                 z_by_rank(mut db, key, int(a[2])?, int(a[3])?, false)?
             }
             let members: Vec<Vec<u8>> = []
-            for it in z_slice(mut db, key, span.0, span.1)? { members.push(it.member.clone()) }
+            for it in move z_slice(mut db, key, span.0, span.1)? { members.push(move it.member) }
             .Int(z_delete(mut db, key, members)?)
         }
         "ZPOPMIN" | "ZPOPMAX" => {
             let want: i64 = if a.len() > 2 { int(a[2])? } else { 1 }
-            let got = z_reply(z_pop(mut db, key, name == "ZPOPMAX", want)?, true)
+            let got = z_pop(mut db, key, name == "ZPOPMAX", want)?
             // Without a count RESP3 gets one flat member and score, not a list of pairs.
-            if a.len() < 3 && got is .Pairs(flat) { .Array(flat.clone()) } else { got }
+            if a.len() > 2 { return z_reply(move got, true) }
+            if move got.try_pop() is .Some(it) { .Array([.Bulk(move it.member), .Double(it.score)]) } else { .Array([]) }
         }
         "BZPOPMIN" | "BZPOPMAX" => {
             need(a, 3)?
             let wait = timeout_ms(a[a.len() - 1])?
             for i in 1..a.len() - 1 {
                 let got = z_pop(mut db, a[i], name == "BZPOPMAX", 1)?
-                if got.len() == 1 {
-                    return .Array([.Bulk(a[i].clone()), .Bulk(got[0].member.clone()), .Double(got[0].score)])
+                if move got.try_pop() is .Some(it) {
+                    return .Array([bulk(a[i]), .Bulk(move it.member), .Double(it.score)])
                 }
             }
             .Block(wait)
@@ -305,16 +293,15 @@ pub fn zset_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
         "ZSCAN" => {
             let opts = scan_options(a, 2)?
             let flat: Vec<Reply> = []
-            for it in z_slice(mut db, key, 0, std.u64.MAX)? {
+            for it in move z_slice(mut db, key, 0, std.u64.MAX)? {
                 if !glob(opts.pattern, it.member) { continue }
-                flat.push(.Bulk(it.member.clone()))
-                flat.push(.Bulk(bytes(number(it.score))))
+                flat.push(.Bulk(move it.member))
+                flat.push(word(number(it.score)))
             }
             scan_page(move flat)
         }
         "ZRANGESTORE" => {
-            let args: Vec<Vec<u8>> = []
-            for i in 1..a.len() { args.push(a[i].clone()) }
+            let args = a.view_of()[1..].to_vec()
             for i in 4..args.len() { if upper(args[i]) == "WITHSCORES" { fail syntax() } }
             let got = z_range(mut db, "ZRANGE", args)?
             store_zset(mut db, a[1], got.items)
@@ -326,10 +313,8 @@ pub fn zset_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             if scores && upper(a[3]) != "WITHSCORES" { fail syntax() }
             let count: i64 = if a.len() > 2 { signed_count(a[2])? } else { 1 }
             let items = z_slice(mut db, key, 0, std.u64.MAX)?
-            if a.len() == 2 { return if items.len() == 0 { .Nil } else { .Bulk(items[db.random() % items.len()].member.clone()) } }
-            let out: Vec<ZItem> = []
-            for i in picks(mut db, items.len(), count)? { out.push(items[i].clone()) }
-            z_reply(out, scores)
+            if a.len() == 2 { return if items.len() == 0 { .Nil } else { bulk(items[db.random() % items.len()].member) } }
+            z_reply([items[i].clone() for i in picks(mut db, items.len(), count)?], scores)
         }
         "ZMPOP" | "BZMPOP" => {
             let blocking = name == "BZMPOP"
@@ -338,10 +323,10 @@ pub fn zset_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             for k in m.first..m.first + m.keys {
                 if z_len(mut db, a[k])? == 0 { continue }
                 let taken: Vec<Reply> = []
-                for it in z_pop(mut db, a[k], m.end == "MAX", m.count)? {
-                    taken.push(.Array([.Bulk(it.member.clone()), .Double(it.score)]))
+                for it in move z_pop(mut db, a[k], m.end == "MAX", m.count)? {
+                    taken.push(.Array([.Bulk(move it.member), .Double(it.score)]))
                 }
-                return .Array([.Bulk(a[k].clone()), .Array(taken)])
+                return .Array([bulk(a[k]), .Array(taken)])
             }
             if blocking { .Block(wait) } else { .NilArray }
         }
@@ -365,9 +350,9 @@ fn weighted(mut db: Db, key: Vec<u8>) -> Map<Vec<u8>, f64> fails { CmdError } {
     let out: Map<Vec<u8>, f64> = Map.new()
     let kind = db.kind(key)
     if kind == .ZSet && db.zsets.get_view(key) is .Some(z) {
-        for it in z.range(0, z.len()) { out.insert(it.member.clone(), it.score) }
+        for it in move z.range(0, z.len()) { out.insert(move it.member, it.score) }
     } else if kind == .Set && db.sets.get_view(key) is .Some(s) {
-        for m in s.keys_view() { out.insert(m.clone(), 1.0) }
+        for m in move s.keys_view() { out.insert(move m, 1.0) }
     } else if kind != .Missing {
         fail wrong_type()
     }
@@ -375,7 +360,7 @@ fn weighted(mut db: Db, key: Vec<u8>) -> Map<Vec<u8>, f64> fails { CmdError } {
 }
 
 /// Redis turns the `nan` of `0 * inf` and `inf - inf` into 0.
-fn finite(x: f64) -> f64 { if x != x { 0.0 } else { x } }
+fn finite(x: f64) -> f64 { if std.f64.is_nan(x) { 0.0 } else { x } }
 
 fn z_combine(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     let store = name.ends_with("STORE")
@@ -383,7 +368,7 @@ fn z_combine(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError }
     let union = name.starts_with("ZUNION")
     let diff = name.starts_with("ZDIFF")
     let at: u64 = if store { 2 } else { 1 }
-    let n = try { std.num.parse_i64(text(a[at]))? } catch { _ => fail not_int() }
+    let n = int(a[at])?
     if n <= 0 {
         let low = std.text.lower(name)
         fail CmdError { msg: "ERR at least 1 input key is needed for '$low' command" }
@@ -402,7 +387,7 @@ fn z_combine(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError }
             let opt = upper(a[i])
             if opt == "WEIGHTS" && !diff && i + count < a.len() {
                 for k in 0..count {
-                    weights[k] = try { float(a[i + 1 + k])? } catch { _ => fail CmdError { msg: "ERR weight value is not a float" } }
+                    weights[k] = try { float(a[i + 1 + k])? } catch { CmdError { .. } => fail CmdError { msg: "ERR weight value is not a float" } }
                 }
                 continue(i + 1 + count)
             }
@@ -445,5 +430,5 @@ fn z_combine(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError }
     let sorted = ZSet.new()
     for m in result.keys_view() { sorted.put(m, result.lookup(m) ?? 0.0) }
     let items = sorted.range(0, sorted.len())
-    if store { store_zset(mut db, a[1], items) } else { z_reply(items, scores) }
+    if store { store_zset(mut db, a[1], items) } else { z_reply(move items, scores) }
 }

@@ -55,8 +55,8 @@ fn info(mut db: Db) -> Reply {
 
 pub fn server_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     match name {
-        "PING" => if a.len() > 2 { fail wrong_args("ping") } else if a.len() > 1 { .Bulk(a[1].clone()) } else { .Status("PONG") },
-        "ECHO" => .Bulk(a[1].clone()),
+        "PING" => if a.len() > 2 { fail wrong_args("ping") } else if a.len() > 1 { bulk(a[1]) } else { .Status("PONG") },
+        "ECHO" => bulk(a[1]),
         "SELECT" => {
             let n = int(a[1])?
             if n < 0 || n >= DATABASES.to_i64() { fail CmdError { msg: "ERR DB index is out of range" } }

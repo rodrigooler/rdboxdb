@@ -79,7 +79,7 @@ fn channel_counts(table: Map<Vec<u8>, Set<i32>>, a: Vec<Vec<u8>>) -> Reply {
     let out: Vec<Reply> = []
     for i in 2..a.len() {
         let n = if table.get_view(a[i]) is .Some(s) { s.len() } else { 0 }
-        out.push(.Bulk(a[i].clone()))
+        out.push(bulk(a[i]))
         out.push(.Int(n.to_i64()))
     }
     .Array(out)

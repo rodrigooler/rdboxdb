@@ -228,7 +228,7 @@ pub fn Db.key_count(db: Db) -> u64 { db.strs.len() + db.kinds.len() }
 
 pub fn Db.all_keys(db: Db) -> Vec<Vec<u8>> {
     let out = db.strs.keys_view()
-    for k in db.kinds.keys_view() { out.push(k.clone()) }
+    out.append_move(db.kinds.keys())
     out
 }
 

@@ -24,6 +24,7 @@ pub struct Dict {
     dead: u64
 }
 
+@derive(Copy)
 struct Record {
     key: u64
     value: u64
@@ -37,9 +38,7 @@ pub fn Dict.len(d: Dict) -> u64 { d.ents.len() }
 fn read_len(d: Dict, at: u64) -> (u64, u64) {
     let first = d.data[at]
     if first < 255 { return (first.to_u64(), at + 1) }
-    let n: u64 = 0
-    for i in 0..4 { n = n | (d.data[at + 1 + i].to_u64() << (i * 8)) }
-    (n, at + 5)
+    (std.bytes.load_u32_le(d.data, at + 1).to_u64(), at + 5)
 }
 
 fn write_len(mut out: Vec<u8>, n: u64) {
@@ -48,7 +47,7 @@ fn write_len(mut out: Vec<u8>, n: u64) {
         return
     }
     out.push(255)
-    for i in 0..4 { out.push((n >> (i * 8) & 255).to_u8()) }
+    out.push_u32_le(n.to_u32())
 }
 
 fn record(d: Dict, i: u64) -> Record {
@@ -255,7 +254,7 @@ pub fn Dict.grow_value(mut d: Dict, i: u64, len: u64) {
         if len < 255 {
             d.data[at] = len.to_u8()
         } else {
-            for k in 0..4 { d.data[at + 1 + k] = (len >> (k * 8) & 255).to_u8() }
+            d.data.put_u32_le(at + 1, len.to_u32())
         }
         return
     }
@@ -326,7 +325,7 @@ fn shrink(mut d: Dict) {
 
 /// Like `std.Map.remove`: the last entry moves into the hole.
 pub fn Dict.remove(mut d: Dict, k: [u8]) -> Option<Vec<u8>> {
-    let i = if d.index_of_opt(k) is .Some(n) { n } else { return .None }
+    let .Some(i) = d.index_of_opt(k) else { return .None }
     let old = d.value(i)
     drop_record(mut d, i)
     let last = d.ents.len() - 1
@@ -345,7 +344,7 @@ pub fn Dict.remove(mut d: Dict, k: [u8]) -> Option<Vec<u8>> {
 
 /// Like `std.Map.shift_remove`: order is kept, in `O(n)`.
 pub fn Dict.shift_remove(mut d: Dict, k: [u8]) -> Option<Vec<u8>> {
-    let i = if d.index_of_opt(k) is .Some(n) { n } else { return .None }
+    let .Some(i) = d.index_of_opt(k) else { return .None }
     let old = d.value(i)
     drop_record(mut d, i)
     for n in i..d.ents.len() - 1 { d.ents[n] = d.ents[n + 1] }
@@ -366,15 +365,6 @@ pub fn Dict.values_view(d: Dict) -> Vec<Vec<u8>> {
     let out: Vec<Vec<u8>> = Vec.with_capacity(d.ents.len())
     for i in 0..d.ents.len() { out.push(d.value(i)) }
     out
-}
-
-/// True when some key or value is longer than `limit`.
-pub fn Dict.any_longer(d: Dict, limit: u64) -> bool {
-    for i in 0..d.ents.len() {
-        let r = record(d, i)
-        if r.value - r.key > limit || r.end - r.value > limit { return true }
-    }
-    false
 }
 
 /// A run of list items. It grows only at its top, which is the list's head when `rev`;
@@ -421,8 +411,7 @@ fn fits(c: Chunk, x: [u8]) -> bool { c.ends.len() < CHUNK_ITEMS && c.data.len() 
 
 pub fn Rope.push_front(mut l: Rope, x: [u8]) {
     l.count += 1
-    if l.chunks.pop_front() is .Some(c) {
-        let head = c.clone()
+    if move l.chunks.pop_front() is .Some(head) {
         if head.rev && fits(head, x) {
             chunk_append(mut head, x)
             l.chunks.push_front(move head)
@@ -435,8 +424,7 @@ pub fn Rope.push_front(mut l: Rope, x: [u8]) {
 
 pub fn Rope.push_back(mut l: Rope, x: [u8]) {
     l.count += 1
-    if l.chunks.pop_back() is .Some(c) {
-        let tail = c.clone()
+    if move l.chunks.pop_back() is .Some(tail) {
         if !tail.rev && fits(tail, x) {
             chunk_append(mut tail, x)
             l.chunks.push_back(move tail)
@@ -464,8 +452,7 @@ fn take(mut c: Chunk, top: bool) -> Vec<u8> {
 }
 
 pub fn Rope.pop_front(mut l: Rope) -> Option<Vec<u8>> {
-    let c = if l.chunks.pop_front() is .Some(c) { c } else { return .None }
-    let head = c.clone()
+    let .Some(head) = l.chunks.pop_front() else { return .None }
     let x = take(mut head, head.rev)
     l.count -= 1
     if live(head) > 0 { l.chunks.push_front(move head) }
@@ -473,8 +460,7 @@ pub fn Rope.pop_front(mut l: Rope) -> Option<Vec<u8>> {
 }
 
 pub fn Rope.pop_back(mut l: Rope) -> Option<Vec<u8>> {
-    let c = if l.chunks.pop_back() is .Some(c) { c } else { return .None }
-    let tail = c.clone()
+    let .Some(tail) = l.chunks.pop_back() else { return .None }
     let x = take(mut tail, !tail.rev)
     l.count -= 1
     if live(tail) > 0 { l.chunks.push_back(move tail) }

@@ -36,20 +36,9 @@ fn hash_store(mut db: Db, key: Vec<u8>, field: Vec<u8>, value: Vec<u8>) -> i64 f
     hash_put(mut all[i], field, value).to_i64()
 }
 
-fn hash_fields(mut db: Db, key: Vec<u8>, keys: bool, values: bool) -> Vec<Reply> fails { CmdError } {
-    let out: Vec<Reply> = []
-    if db.expect(key, .Hash)? && db.hashes.get_view(key) is .Some(h) {
-        for i in 0..h.len() {
-            if keys { out.push(.Bulk(h.key(i))) }
-            if values { out.push(.Bulk(h.value(i))) }
-        }
-    }
-    out
-}
-
 pub fn hash_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     need(a, 2)?
-    let key = a[1].clone()
+    let key = a[1]
     match name {
         "HSET" | "HMSET" => {
             need(a, 4)?
@@ -73,7 +62,7 @@ pub fn hash_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
         }
         "HGET" => {
             need(a, 3)?
-            if hash_field(mut db, key, a[2])? is .Some(v) { .Bulk(v.clone()) } else { .Nil }
+            value_reply(hash_field(mut db, key, a[2])?)
         }
         "HEXISTS" => {
             need(a, 3)?
@@ -86,15 +75,18 @@ pub fn hash_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
         }
         "HMGET" => {
             need(a, 3)?
-            let out: Vec<Reply> = []
-            for i in 2..a.len() {
-                if hash_field(mut db, key, a[i])? is .Some(v) { out.push(.Bulk(v.clone())) } else { out.push(.Nil) }
-            }
-            .Array(out)
+            .Array([value_reply(hash_field(mut db, key, f)?) for f in a.view_of()[2..]])
         }
-        "HGETALL" => .Map(hash_fields(mut db, key, true, true)?),
-        "HKEYS" => .Array(hash_fields(mut db, key, true, false)?),
-        "HVALS" => .Array(hash_fields(mut db, key, false, true)?),
+        "HGETALL" | "HKEYS" | "HVALS" => {
+            let out: Vec<Reply> = []
+            if db.expect(key, .Hash)? && db.hashes.get_view(key) is .Some(h) {
+                for i in 0..h.len() {
+                    if name != "HVALS" { out.push(.Bulk(h.key(i))) }
+                    if name != "HKEYS" { out.push(.Bulk(h.value(i))) }
+                }
+            }
+            if name == "HGETALL" { .Map(out) } else { .Array(out) }
+        }
         "HLEN" => {
             let n: u64 = 0
             if db.expect(key, .Hash)? && db.hashes.get_view(key) is .Some(h) { n = h.len() }
@@ -104,12 +96,10 @@ pub fn hash_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             let opts = scan_options(a, 2)?
             let pairs: Vec<Reply> = []
             if db.expect(key, .Hash)? && db.hashes.get_view(key) is .Some(h) {
-                let names = h.keys_view()
-                let vals = h.values_view()
-                for i in 0..names.len() {
-                    if !glob(opts.pattern, names[i]) { continue }
-                    pairs.push(.Bulk(names[i].clone()))
-                    if !opts.novalues { pairs.push(.Bulk(vals[i].clone())) }
+                for i in 0..h.len() {
+                    if !glob(opts.pattern, h.key_view(i)) { continue }
+                    pairs.push(.Bulk(h.key(i)))
+                    if !opts.novalues { pairs.push(.Bulk(h.value(i))) }
                 }
             }
             scan_page(move pairs)
@@ -137,13 +127,24 @@ pub fn hash_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             if !std.f64.is_finite(sum) { fail CmdError { msg: "ERR value is NaN or Infinity" } }
             let next = bytes(number(sum))
             let _ = hash_store(mut db, key, a[2], next)?
-            .Bulk(next.clone())
+            .Bulk(next)
         }
         _ => fail missing(name),
     }
 }
 
 // ---- lists ----
+
+@derive(Copy, Eq)
+enum End { Left, Right }
+
+fn end_of(b: [u8]) -> End fails { CmdError } {
+    match upper(b) {
+        "LEFT" => .Left,
+        "RIGHT" => .Right,
+        _ => fail syntax(),
+    }
+}
 
 fn list_len(mut db: Db, key: Vec<u8>) -> u64 fails { CmdError } {
     if !db.expect(key, .List)? { return 0 }
@@ -160,32 +161,33 @@ fn list_range(mut db: Db, key: Vec<u8>, start: i64, stop: i64) -> Vec<Vec<u8>> f
     out
 }
 
-fn list_push(mut db: Db, key: Vec<u8>, value: Vec<u8>, left: bool) -> u64 fails { CmdError } {
+fn list_push(mut db: Db, key: Vec<u8>, value: Vec<u8>, end: End) -> u64 fails { CmdError } {
     let i = db.open(key, .List)?
     let all = db.lists.values_view_mut()
-    if left { all[i].push_front(value) } else { all[i].push_back(value) }
+    if end == .Left { all[i].push_front(value) } else { all[i].push_back(value) }
     all[i].len()
 }
 
-pub fn list_pop(mut db: Db, key: Vec<u8>, left: bool) -> Option<Vec<u8>> fails { CmdError } {
+pub fn list_pop(mut db: Db, key: Vec<u8>, end: End) -> Option<Vec<u8>> fails { CmdError } {
     if !db.expect(key, .List)? { return .None }
     let i = db.open(key, .List)?
     let all = db.lists.values_view_mut()
-    let item = if left { all[i].pop_front() } else { all[i].pop_back() }
+    let item = if end == .Left { all[i].pop_front() } else { all[i].pop_back() }
     db.drop_if_empty(key)
     item
 }
 
-fn move_item(mut db: Db, from: Vec<u8>, to: Vec<u8>, from_left: bool, to_left: bool) -> Option<Vec<u8>> fails { CmdError } {
-    let _ = db.expect(to, .List)?
-    let item = list_pop(mut db, from, from_left)?
-    if item is .Some(v) { let _ = list_push(mut db, to, v, to_left)? }
-    item
+/// Up to `want` elements off one end.
+fn list_pops(mut db: Db, key: Vec<u8>, end: End, want: i64) -> Vec<Reply> fails { CmdError } {
+    let n = std.num.min(list_len(mut db, key)?, want.to_u64())
+    [value_reply(list_pop(mut db, key, end)?) for _ in 0..n]
 }
 
-fn side(b: [u8]) -> bool fails { CmdError } {
-    let s = upper(b)
-    if s == "LEFT" { true } else if s == "RIGHT" { false } else { fail syntax() }
+fn move_item(mut db: Db, from: Vec<u8>, to: Vec<u8>, out: End, into: End) -> Option<Vec<u8>> fails { CmdError } {
+    let _ = db.expect(to, .List)?
+    let item = list_pop(mut db, from, out)?
+    if item is .Some(v) { let _ = list_push(mut db, to, v, into)? }
+    item
 }
 
 /// The longest wait whose end still fits in an `i64` of milliseconds.
@@ -212,28 +214,23 @@ fn list_fill(mut db: Db, key: Vec<u8>, items: Vec<Vec<u8>>) fails { CmdError } {
 
 pub fn list_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     need(a, 2)?
-    let key = a[1].clone()
+    let key = a[1]
     match name {
         "LPUSH" | "RPUSH" => {
             need(a, 3)?
             let n: u64 = 0
-            for i in 2..a.len() { n = list_push(mut db, key, a[i], name == "LPUSH")? }
+            let end: End = if name == "LPUSH" { .Left } else { .Right }
+            for v in a.view_of()[2..] { n = list_push(mut db, key, v, end)? }
             .Int(n.to_i64())
         }
         "LPOP" | "RPOP" => {
-            let left = name == "LPOP"
+            let end: End = if name == "LPOP" { .Left } else { .Right }
             if a.len() < 3 {
-                if list_pop(mut db, key, left)? is .Some(v) { .Bulk(v.clone()) } else { .Nil }
+                value_reply(list_pop(mut db, key, end)?)
             } else {
                 let want = count_arg(a, 2)?
                 if !db.expect(key, .List)? { return .NilArray }
-                let out: Vec<Reply> = []
-                loop (n: i64 = 0) {
-                    if n >= want { break }
-                    if list_pop(mut db, key, left)? is .Some(v) { out.push(.Bulk(v.clone())) } else { break }
-                    continue(n + 1)
-                }
-                .Array(out)
+                .Array(list_pops(mut db, key, end, want)?)
             }
         }
         "LLEN" => .Int(list_len(mut db, key)?.to_i64()),
@@ -246,7 +243,7 @@ pub fn list_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             let at = int(a[2])?
             let got = list_range(mut db, key, at, at)?
             // A negative index past the head clamps to 0 in a range, but is absent here.
-            if got.len() == 0 || at + list_len(mut db, key)?.to_i64() < 0 { .Nil } else { .Bulk(got[0].clone()) }
+            if got.len() == 0 || at + list_len(mut db, key)?.to_i64() < 0 { .Nil } else { value_reply(got.try_pop()) }
         }
         "LSET" => {
             need(a, 4)?
@@ -255,7 +252,7 @@ pub fn list_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
             let at = int(a[2])?
             let real = if at < 0 { n + at } else { at }
             if real < 0 || real >= n { fail CmdError { msg: "ERR index out of range" } }
-            let l = list_range(mut db, key, 0, 0 - 1)?
+            let l = list_range(mut db, key, 0, -1)?
             l[real.to_u64()] = a[3].clone()
             list_fill(mut db, key, l)?
             ok()
@@ -290,36 +287,34 @@ pub fn list_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
                 }
             }
             if removed > 0 {
-                let kept: Vec<Vec<u8>> = []
-                for k in 0..l.len() { if !drop[k] { kept.push(l[k].clone()) } }
-                list_fill(mut db, key, kept)?
+                list_fill(mut db, key, [l[k].clone() for k in 0..l.len() if !drop[k]])?
             }
             .Int(removed.to_i64())
         }
         "RPOPLPUSH" => {
             need(a, 3)?
-            if move_item(mut db, key, a[2], false, true)? is .Some(v) { .Bulk(v.clone()) } else { .Nil }
+            value_reply(move_item(mut db, key, a[2], .Right, .Left)?)
         }
         "LMOVE" => {
             need(a, 5)?
-            if move_item(mut db, key, a[2], side(a[3])?, side(a[4])?)? is .Some(v) { .Bulk(v.clone()) } else { .Nil }
+            value_reply(move_item(mut db, key, a[2], end_of(a[3])?, end_of(a[4])?)?)
         }
         "BRPOPLPUSH" => {
             need(a, 4)?
             let wait = timeout_ms(a[3])?
-            if move_item(mut db, key, a[2], false, true)? is .Some(v) { .Bulk(v.clone()) } else { .Block(wait) }
+            if move move_item(mut db, key, a[2], .Right, .Left)? is .Some(v) { .Bulk(move v) } else { .Block(wait) }
         }
         "BLMOVE" => {
             need(a, 6)?
             let wait = timeout_ms(a[5])?
-            if move_item(mut db, key, a[2], side(a[3])?, side(a[4])?)? is .Some(v) { .Bulk(v.clone()) } else { .Block(wait) }
+            if move move_item(mut db, key, a[2], end_of(a[3])?, end_of(a[4])?)? is .Some(v) { .Bulk(move v) } else { .Block(wait) }
         }
         "BLPOP" | "BRPOP" => {
             need(a, 3)?
             let wait = timeout_ms(a[a.len() - 1])?
             for i in 1..a.len() - 1 {
-                if list_pop(mut db, a[i], name == "BLPOP")? is .Some(v) {
-                    return .Array([.Bulk(a[i].clone()), .Bulk(v.clone())])
+                if move list_pop(mut db, a[i], if name == "BLPOP" { .Left } else { .Right })? is .Some(v) {
+                    return .Array([bulk(a[i]), .Bulk(move v)])
                 }
             }
             .Block(wait)
@@ -331,20 +326,14 @@ pub fn list_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { Cmd
 // ---- sets ----
 
 fn set_members(mut db: Db, key: Vec<u8>) -> Vec<Vec<u8>> fails { CmdError } {
-    let out: Vec<Vec<u8>> = []
-    if db.expect(key, .Set)? && db.sets.get_view(key) is .Some(s) {
-        for i in 0..s.len() { out.push(s.key(i)) }
-    }
-    out
+    if db.expect(key, .Set)? && db.sets.get_view(key) is .Some(s) { s.keys_view() } else { [] }
 }
-
-fn set_put(mut s: Dict, member: Vec<u8>) -> bool { s.add(member) }
 
 fn set_has(mut db: Db, key: Vec<u8>, member: Vec<u8>) -> i64 fails { CmdError } {
     if db.expect(key, .Set)? && db.sets.get_view(key) is .Some(s) && s.contains(member) { 1 } else { 0 }
 }
 
-fn set_drop(mut db: Db, key: Vec<u8>, members: Vec<Vec<u8>>) -> i64 fails { CmdError } {
+fn set_drop(mut db: Db, key: Vec<u8>, members: [Vec<u8>]) -> i64 fails { CmdError } {
     let n: i64 = 0
     if db.expect(key, .Set)? {
         let i = db.open(key, .Set)?
@@ -357,21 +346,19 @@ fn set_drop(mut db: Db, key: Vec<u8>, members: Vec<Vec<u8>>) -> i64 fails { CmdE
 
 pub fn set_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     need(a, 2)?
-    let key = a[1].clone()
+    let key = a[1]
     match name {
         "SADD" => {
             need(a, 3)?
             let i = db.open(key, .Set)?
             let all = db.sets.values_view_mut()
             let n: i64 = 0
-            for k in 2..a.len() { if set_put(mut all[i], a[k]) { n += 1 } }
+            for k in 2..a.len() { if all[i].add(a[k]) { n += 1 } }
             .Int(n)
         }
         "SREM" => {
             need(a, 3)?
-            let members: Vec<Vec<u8>> = []
-            for k in 2..a.len() { members.push(a[k].clone()) }
-            .Int(set_drop(mut db, key, members)?)
+            .Int(set_drop(mut db, key, a.view_of()[2..])?)
         }
         "SMEMBERS" => .Set(bulk_list(set_members(mut db, key)?)),
         "SCARD" => {
@@ -385,9 +372,7 @@ pub fn set_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdE
         }
         "SMISMEMBER" => {
             need(a, 3)?
-            let out: Vec<Reply> = []
-            for k in 2..a.len() { out.push(.Int(set_has(mut db, key, a[k])?)) }
-            .Array(out)
+            .Array([.Int(set_has(mut db, key, m)?) for m in a.view_of()[2..]])
         }
         "SPOP" => {
             let many = a.len() > 2
@@ -398,12 +383,12 @@ pub fn set_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdE
                 for k in 0..n { taken.push(members.key(k)) }
             }
             let _ = set_drop(mut db, key, taken)?
-            if many { .Set(bulk_list(move taken)) } else if taken.len() == 0 { .Nil } else { .Bulk(taken[0].clone()) }
+            if many { .Set(bulk_list(move taken)) } else { value_reply(taken.try_pop()) }
         }
         "SSCAN" => {
             let opts = scan_options(a, 2)?
             let found: Vec<Reply> = []
-            for m in set_members(mut db, key)? { if glob(opts.pattern, m) { found.push(.Bulk(m.clone())) } }
+            for m in move set_members(mut db, key)? { if glob(opts.pattern, m) { found.push(.Bulk(move m)) } }
             scan_page(move found)
         }
         _ => fail missing(name),

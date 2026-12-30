@@ -3,6 +3,7 @@ namespace rdbx
 // HyperLogLog with Redis's hash, register layout and estimator, so counts match. Always dense:
 // STRLEN and GET differ from Redis, which starts sparse.
 const HLL_HEAD: u64 = 16
+const HYLL: [u8] = b"HYLL"
 const HLL_LEN: u64 = 12304
 
 @overflow(wrap)
@@ -13,8 +14,7 @@ fn murmur64(data: [u8]) -> u64 {
     let whole = n - n % 8
     loop (i: u64 = 0) {
         if i >= whole { break }
-        let k: u64 = 0
-        for b in 0..8 { k |= data[i + b].to_u64() << (8 * b) }
+        let k = std.bytes.load_u64_le(data, i)
         k *= m
         k ^= k >> 47
         k *= m
@@ -47,17 +47,14 @@ fn reg_set(mut v: Vec<u8>, i: u64, x: u8) {
 
 fn hll_new() -> Vec<u8> {
     let v: Vec<u8> = Vec.filled(HLL_LEN, 0)
-    v[0] = 'H'
-    v[1] = 'Y'
-    v[2] = 'L'
-    v[3] = 'L'
+    v.copy_from_slice(0, HYLL, 0, 4)
     v
 }
 
 fn hll_load(mut db: Db, key: Vec<u8>) -> Option<Vec<u8>> fails { CmdError } {
     if !db.expect(key, .Str)? { return .None }
     let v = db.strs.get_cloned(key) ?? []
-    if v.len() != HLL_LEN || v[0] != 'H' || v[1] != 'Y' || v[2] != 'L' || v[3] != 'L' || v[4] != 0 {
+    if v.len() != HLL_LEN || !std.bytes.starts_with(v, HYLL) || v[4] != 0 {
         fail CmdError { msg: "WRONGTYPE Key is not a valid HyperLogLog string value." }
     }
     .Some(v)
@@ -113,21 +110,17 @@ fn merge(mut into: Vec<u8>, from: Vec<u8>) {
 
 pub fn hll_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
     need(a, 2)?
-    let key = a[1].clone()
+    let key = a[1]
     match name {
         "PFADD" => {
             let found = hll_load(mut db, key)?
             let changed = found.is_none()
-            let v = if found is .Some(x) { x.clone() } else { hll_new() }
+            let v = found ?? hll_new()
             for k in 2..a.len() {
                 let h = murmur64(a[k])
                 let at = h & 16383
                 let bits = (h >> 14) | (1 << 50)
-                let count: u8 = 1
-                while bits & 1 == 0 {
-                    count += 1
-                    bits >>= 1
-                }
+                let count = bits.trailing_zeros().to_u8() + 1
                 if count > reg_get(v, at) {
                     reg_set(mut v, at, count)
                     changed = true
@@ -136,18 +129,12 @@ pub fn hll_command(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply fails { CmdE
             if changed { db.put_string(key, v) }
             .Int(if changed { 1 } else { 0 })
         }
-        "PFCOUNT" => {
+        "PFCOUNT" | "PFMERGE" => {
             let all = hll_new()
-            for k in 1..a.len() {
-                if hll_load(mut db, a[k])? is .Some(v) { merge(mut all, v) }
+            for k in a.view_of()[1..] {
+                if hll_load(mut db, k)? is .Some(v) { merge(mut all, v) }
             }
-            .Int(hll_estimate(all))
-        }
-        "PFMERGE" => {
-            let all = hll_new()
-            for k in 1..a.len() {
-                if hll_load(mut db, a[k])? is .Some(v) { merge(mut all, v) }
-            }
+            if name == "PFCOUNT" { return .Int(hll_estimate(all)) }
             db.put_string(key, all)
             ok()
         }

@@ -6,7 +6,7 @@ pub const INFO_TEXT: str = "# Server\r\nredis_version:7.4.0\r\nredis_mode:standa
 pub fn refusal(db: Db, name: str, a: Vec<Vec<u8>>) -> Option<str> {
     if db.arity.lookup(name) is .Some(want) {
         let n = a.len().to_i64()
-        if (want > 0 && n != want) || (want < 0 && n < 0 - want) { return .Some("ERR wrong number of arguments for '${std.text.lower(name)}' command") }
+        if (want > 0 && n != want) || (want < 0 && n < -want) { return .Some("ERR wrong number of arguments for '${std.text.lower(name)}' command") }
         return .None
     }
     let msg = "ERR unknown command '${text(a[0])}'"
@@ -58,8 +58,8 @@ fn exec_known(mut db: Db, name: str, a: Vec<Vec<u8>>) -> Reply {
 pub fn sha_hex(data: [u8]) -> str { std.enc.hex_str(std.crypto.sha1(data)) }
 
 /// A script body without its `#!lua` line (kept blank, so line numbers hold) and whether it says `no-writes`.
-fn shebang(source: Vec<u8>) -> (Vec<u8>, bool) fails { CmdError } {
-    if source.len() < 2 || source[0] != '#' || source[1] != '!' { return (source.clone(), false) }
+fn shebang(move source: Vec<u8>) -> (Vec<u8>, bool) fails { CmdError } {
+    if source.len() < 2 || source[0] != '#' || source[1] != '!' { return (move source, false) }
     let end = std.bytes.find(source, 0, source.len(), "\n")
     let words = text(source.view_of()[2..end]).trim().split(" ")
     let engine = words[0].trim()
@@ -84,12 +84,9 @@ fn eval(mut db: Db, mut scripts: Map<str, Vec<u8>>, name: str, a: Vec<Vec<u8>>) 
     let keys: Vec<Vec<u8>> = []
     let argv: Vec<Vec<u8>> = []
     keys_and_args(a, mut keys, mut argv)?
-    if scripts.get_cloned(sha) is .Some(source) {
-        let body = shebang(source)?
-        lua.run(mut db, body.0.clone(), keys, argv, sha, body.1 || name.ends_with("_RO"))
-    } else {
-        fail CmdError { msg: "NOSCRIPT No matching script. Please use EVAL." }
-    }
+    let .Some(source) = scripts.get_cloned(sha) else { fail CmdError { msg: "NOSCRIPT No matching script. Please use EVAL." } }
+    let (body, read_only) = shebang(move source)?
+    lua.run(mut db, body, keys, argv, sha, read_only || name.ends_with("_RO"))
 }
 
 fn script(mut scripts: Map<str, Vec<u8>>, a: Vec<Vec<u8>>) -> Reply fails { CmdError } {
