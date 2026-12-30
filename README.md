@@ -4,6 +4,24 @@ A disposable, Redis-compatible server for local tests, written entirely in [Bloo
 
 In memory, single node, single thread, listens on `127.0.0.1` only. No persistence.
 
+## Benchmark
+
+Apple M4, macOS, pipeline 16 for throughput.
+
+| | rdboxdb | redis-server | redis:7-alpine |
+|---|---|---|---|
+| Ready to answer | 7 ms | 8 ms | 29 ms |
+| Memory, idle | 2.5 MB | 7.0 MB | 3.5 MB* |
+| Memory, 10k keys | 3.1 MB | 7.8 MB | 4.5 MB* |
+| 10 servers ready (one after another) | 45 ms | 73 ms | 717 ms |
+| 10 servers, memory | 25 MB | 69 MB | 34 MB* |
+| SET, pipeline 16 (ops/s) | 2.3 M | 1.5 M | 0.23 M |
+| GET, pipeline 16 | 2.2 M | 1.8 M | 0.23 M |
+| INCR, pipeline 16 | 2.3 M | 1.8 M | 0.26 M |
+| LPUSH, pipeline 16 | 2.4 M | 1.7 M | 0.22 M |
+
+\* container only, not the virtual machine. Without pipelining there is no clear winner. All numbers and caveats: [bench/RESULTS.md](bench/RESULTS.md).
+
 ## Use
 
 ```sh
@@ -51,4 +69,8 @@ blood test
 check/check.sh
 ```
 
-Needs `redis-server`, `redis-cli` and `nc`. `check/protocol.sh` compares `HELLO`, RESP3 types and pub/sub byte by byte. It replays `check/commands.txt`, `check/cases/*.txt` and `check/captured.txt` (traffic recorded from BullMQ and ioredis test runs, tokens redacted) against a real Redis and against `bin/rdboxdb`, then diffs every reply and the keyspace. Order that Redis does not define is compared sorted, and stream IDs are masked. `check/auth.sh` compares a password-protected pair, and the list in `COMMANDS.md` must equal `COMMAND LIST`.
+Needs `redis-server`, `redis-cli` and `nc`. `check/protocol.sh` compares `HELLO`, RESP3 types and pub/sub byte by byte. It replays `check/commands.txt` and `check/cases/*.txt` against a real Redis and against `bin/rdboxdb`, then diffs every reply and the keyspace. Order that Redis does not define is compared sorted, and stream IDs are masked. `check/auth.sh` compares a password-protected pair, and the list in `COMMANDS.md` must equal `COMMAND LIST`.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

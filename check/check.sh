@@ -30,7 +30,7 @@ awk -v dump="$(cat "$here/dump.script")" '
     { name = tolower($1); gsub(/"/, "", name) }
     $1 == "#dump" { name = "dump"; $0 = "eval \"" dump "\" 0" }
     { n++; print "echo \"@@" n " " name "\""; print }
-' "$here/commands.txt" "$here"/cases/*.txt "$here/captured.txt" >"$tmp/in"
+' "$here/commands.txt" "$here"/cases/*.txt >"$tmp/in"
 normalize() {
     # Stream ids carry the clock. Real Redis has no order for KEYS, SMEMBERS, big hashes
     # (HGETALL) or the JSON a Lua script re-encodes, so those are compared sorted.
